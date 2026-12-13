@@ -61,6 +61,32 @@ _FALSE_POSITIVE_RE = re.compile(
     r"quit-combo-watcher|\bpkill\b|\bpgrep\b|\bclaude\b|\breaper\b|\bSteamLaunch\b")
 
 
+# Programs that only carry an emulator's NAME in their arguments. The save upload
+# after a game is `nice ionice rclone copy ... --exclude 'ryujinx/games/**' ...`
+# (EXCL_RCLONE in deck-cloud.sh), so a plain `pgrep -f '[Rr]yujinx'` found it and
+# MAD believed Ryujinx was running for minutes after every game, refusing settings
+# writes. Matching on the program (argv[0]) rather than adding words to
+# _FALSE_POSITIVE_RE is deliberate: a game path may contain such words (a ROM
+# folder called "tar" or "rclone") and a word filter would hide a running emulator.
+_NAME_ONLY_PROGRAMS = frozenset({"rclone", "tar", "du", "rsync", "nice", "ionice"})
+_SHELLS = frozenset({"bash", "sh", "dash", "zsh"})
+_BACKUP_SCRIPTS = frozenset({"deck-cloud.sh", "deck-backup.sh"})
+
+
+def _only_names_an_emulator(argv: list[str]) -> bool:
+    """True iff this process merely NAMES an emulator in its arguments: a copy,
+    archive or size tool (or the nice/ionice wrapper of one), or a shell running
+    our own backup scripts, which carry the emulator folders in their excludes."""
+    if not argv:
+        return False
+    prog = os.path.basename(argv[0])
+    if prog in _NAME_ONLY_PROGRAMS:
+        return True
+    if prog in _SHELLS:
+        return any(os.path.basename(a) in _BACKUP_SCRIPTS for a in argv[1:3])
+    return False
+
+
 def process_running(pattern: str, *, exact: bool = False) -> bool:
     """True iff pgrep finds a live process matching ``pattern``.
 
@@ -89,7 +115,12 @@ def process_running(pattern: str, *, exact: bool = False) -> bool:
             return False
         for line in out.stdout.splitlines():
             cmd = line.split(" ", 1)[1] if " " in line else line
-            if not _FALSE_POSITIVE_RE.search(cmd):
+            # pgrep -af joins the arguments with spaces, so this split is only
+            # approximate (a program path with a space is cut short). That can
+            # only make a name-only tool look like something else, i.e. count
+            # as running: the safe side for a guard.
+            if (not _FALSE_POSITIVE_RE.search(cmd)
+                    and not _only_names_an_emulator(cmd.split(" "))):
                 return True
         return False
     except Exception:

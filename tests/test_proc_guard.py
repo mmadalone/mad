@@ -8,6 +8,9 @@ Run: python3 -m unittest tests.test_proc_guard -v
 from __future__ import annotations
 
 import os
+import re
+import shlex
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -153,6 +156,89 @@ class SteamAppRunning(ProcTree):
     def test_junk_id_is_false(self):
         self.assertFalse(proc_guard.steam_app_running("junk"))
         self.assertFalse(proc_guard.steam_app_running(None))
+
+
+DECK_CLOUD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "deck-cloud.sh")
+
+
+def _excl_rclone() -> list:
+    """The EXCL_RCLONE array of deck-cloud.sh, parsed from the file so this test
+    follows future changes to the exclude list."""
+    with open(DECK_CLOUD) as f:
+        lines = f.read().splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("EXCL_RCLONE=("))
+    out: list = []
+    for i in range(start, len(lines)):
+        text = lines[i]
+        if i == start:
+            text = text[len("EXCL_RCLONE=("):]
+        tokens = shlex.split(text, comments=True)
+        if ")" in tokens:
+            out += tokens[:tokens.index(")")]
+            return out
+        out += tokens
+    raise AssertionError("EXCL_RCLONE is not closed")
+
+
+def _pgrep_says(*lines: str):
+    """A fake subprocess.run for `pgrep -af PATTERN`: prints the 'pid cmdline'
+    lines whose command line matches the pattern, exit 1 when none do."""
+    def fake(cmd, **_kw):
+        pattern = cmd[-1]
+        hits = [f"{100 + i} {ln}\n" for i, ln in enumerate(lines)
+                if re.search(pattern, ln)]
+        return subprocess.CompletedProcess(cmd, 0 if hits else 1, "".join(hits), "")
+    return mock.patch.object(proc_guard.subprocess, "run", side_effect=fake)
+
+
+class UploadIsNotAnEmulator(unittest.TestCase):
+    def setUp(self):
+        self.excl = _excl_rclone()
+        self.upload = ["rclone", "copy", "/home/deck/.config", "mega:saves",
+                       *self.excl, "-L", "--bwlimit", "2M"]
+
+    def running(self, *cmds, names=("ryujinx", "eden", "citron")):
+        with _pgrep_says(*cmds):
+            return [proc_guard.emulator_running(n) for n in names]
+
+    def test_the_exclude_list_really_names_the_emulators(self):
+        joined = " ".join(self.upload)
+        self.assertIn("ryujinx/games/**", joined)
+
+    def test_plain_upload_line(self):
+        self.assertEqual(self.running(" ".join(self.upload)), [False] * 3)
+
+    def test_nice_and_ionice_wrappers(self):
+        line = " ".join(["nice", "-n", "19", "ionice", "-c", "3", *self.upload])
+        self.assertEqual(self.running(line), [False] * 3)
+        line = " ".join(["ionice", "-c", "3", "nice", "-n", "19", *self.upload])
+        self.assertEqual(self.running(line), [False] * 3)
+
+    def test_shell_running_the_backup_scripts(self):
+        for script in ("deck-cloud.sh", "deck-backup.sh"):
+            line = f"/bin/bash /home/deck/Emulation/tools/launchers/{script} ryujinx"
+            self.assertEqual(self.running(line), [False] * 3, line)
+            line = f"bash -x /home/deck/Emulation/tools/launchers/{script} Ryujinx"
+            self.assertEqual(self.running(line), [False] * 3, line)
+
+    def test_real_ryujinx_appimage_still_counts(self):
+        line = "/home/deck/Applications/Ryujinx.AppImage /roms/switch/game.nsp"
+        self.assertEqual(self.running(line), [True, False, False])
+
+    def test_upload_beside_a_real_emulator_still_counts(self):
+        real = "/home/deck/Applications/Ryujinx.AppImage /roms/switch/game.nsp"
+        self.assertEqual(self.running(" ".join(self.upload), real),
+                         [True, False, False])
+
+    def test_game_path_with_rclone_or_tar_still_counts(self):
+        for word in ("rclone", "tar", "du", "rsync", "nice"):
+            line = f"/home/deck/Applications/Ryujinx.AppImage /roms/{word}/g.nsp"
+            self.assertEqual(self.running(line), [True, False, False], word)
+
+    def test_shell_with_a_game_path_naming_a_script_late_still_counts(self):
+        line = "bash /x/run.sh --a --b /y/deck-cloud.sh /z/Ryujinx.AppImage"
+        self.assertEqual(self.running(line), [True, False, False])
 
 
 if __name__ == "__main__":

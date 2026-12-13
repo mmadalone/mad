@@ -152,3 +152,9 @@ gamescope-focus.log; PauseGames code: installed `~/homebrew/plugins/SDH-PauseGam
 - The `ps` recorder's `show-launchscreen.py` pattern also matches the hook's own
   `pkill -f show-launchscreen.py`: a one-sample `splash=R` during game-end is that pkill, not the
   image.
+
+## Runtime screen switch internal <-> TV (2026-12-08, source reading only)
+- gamescope 3.16.30.1 has an undocumented X root property on `:0`, `GAMESCOPE_DISPLAY_FORCE_INTERNAL`
+  (steamcompmgr.cpp:7344-7346, DRMBackend.cpp:1302) that forces the internal panel while docked.
+  Commands, caveats and the ES-DE no-re-layout finding are in `uc-remote3-esde-integration.md`,
+  section "Screen switch internal <-> TV". Not run live yet.

@@ -131,3 +131,14 @@ on `deep` 2026-06-22.**
 - Secondary: this Deck is often **docked** (RTL8153 USB-Ethernet had `power/wakeup=enabled`). Under
   `deep` that did NOT prevent a clean sleep (2026-06-22 test passed), so the wake source was a red
   herring — the cause was the s2idle force. Keep in mind only if `deep` ever starts bouncing.
+
+## Remote wake / remote sleep research (2026-12-08)
+- Wake-on-WLAN (ath11k WoW, magic packet), remote suspend/power-off permissions (logind yes from a
+  systemd --user unit, challenge over plain SSH), Steam's own suspend path and the fallback wake paths are
+  in `uc-remote3-esde-integration.md`, section "UC Remote 3 control of the Deck: power, wake, screen
+  switch". Nothing there was tested live yet. Never create `/home/deck/.force-ath11k-reload`: Valve's
+  sleep hook would unload the Wi-Fi driver before every sleep and defeat Wake-on-WLAN.
+
+### Update 2026-12-13
+- PauseGames is enabled again (autoPause and overlayPause on, pauseBeforeSuspend off); text above that calls it disabled is out of date.
+- Leaving Game Mode now kills Steam instead of closing it (Steam client since 2026-11-20). After a Steam game wait about a minute before switching to Desktop Mode or powering off, or its cloud save can be cut off. Details: uc-remote3-esde-integration.md, Round 4.

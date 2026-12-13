@@ -50,3 +50,12 @@ if not os.environ.get("MAD_DATA_ROOT"):
     _TEST_DATA_ROOT = tempfile.mkdtemp(prefix="mad-test-data-")
     os.environ["MAD_DATA_ROOT"] = _TEST_DATA_ROOT
     atexit.register(shutil.rmtree, _TEST_DATA_ROOT, True)
+
+# MAD Remote keys and runtime socket. UNCONDITIONAL, unlike MAD_DATA_ROOT above: a caller's
+# $MAD_REMOTE_DIR could point at the real ~/.config/mad-remote, which holds the helper's private key
+# and the paired client's token hash, and no test may ever read or write those. lib/mad_remote.py also
+# refuses to resolve either folder under the test runner unless these variables are set.
+_TEST_REMOTE_ROOT = tempfile.mkdtemp(prefix="mad-remote-test-")
+os.environ["MAD_REMOTE_DIR"] = os.path.join(_TEST_REMOTE_ROOT, "config")
+os.environ["MAD_REMOTE_RUN_DIR"] = os.path.join(_TEST_REMOTE_ROOT, "run")
+atexit.register(shutil.rmtree, _TEST_REMOTE_ROOT, True)

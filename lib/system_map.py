@@ -19,7 +19,13 @@ that includes the innocuous-looking $HOME marker: .config/temp-deck/fan-helper-i
 the grant, it is the TRIGGER - deck-post-update.sh reinstalls /etc/sudoers.d/zz-deck-fan (NOPASSWD) and the
 root-owned helper non-interactively whenever it exists. Archiving it would let a restore silently grant
 passwordless sudo on a Deck that never opted in, and would undo a revocation (--uninstall-fan-helper revokes
-by deleting exactly that file). Re-enable deliberately instead. Debris (control-panel .log/.bak, lightgun
+by deleting exactly that file). Re-enable deliberately instead. The MAD Remote helper's keys
+(~/.config/mad-remote: the private key, the certificate, the paired client's token hash) and the
+folder `disable` moves them to (~/Downloads/_TMP/_TMP_mad-remote-off-*) are excluded the same way: a
+restored key would pair a Remote that was revoked. Nothing needs listing here to exclude them, because
+every backup in this repo is an INCLUSION list (deck-backup.sh item arrays, the groups below, the other
+*_map.py files) and none of them names a parent of those folders; tests/test_mad_remote.py fails if one
+ever does. Debris (control-panel .log/.bak, lightgun
 .bak variants) is excluded by the tight *.json glob + the exact file lists.
 """
 from __future__ import annotations

@@ -52,6 +52,26 @@ def external_display_connected() -> bool:
     return False
 
 
+# Where the DRM connectors live; a constant so tests can point it at a fake tree.
+_DRM = "/sys/class/drm"
+
+
+def tv_connected() -> bool:
+    """True if any DisplayPort or HDMI connector reads "connected", lit or not.
+
+    Next to external_display_connected() because that one answers a different
+    question: it also says docked when the Deck's own panel is dark, and it needs the
+    connector to be "enabled". A picture forced to the Deck turns the TV connector
+    "disabled" while the TV is still there, and a dark panel with nothing plugged in
+    is not a TV. This one looks only at the external connectors' status, so the
+    internal eDP panel never counts."""
+    for pattern in ("card*-DP-*", "card*-HDMI-*"):
+        for st in glob.glob(os.path.join(_DRM, pattern, "status")):
+            if _read(st) == "connected":
+                return True
+    return False
+
+
 def resolve_force(handheld_cfg: dict | None) -> str | None:
     """Map a merged-policy [handheld] table to an override token for is_docked():
       force = "handheld"|"docked"  -> that token (explicit user override)

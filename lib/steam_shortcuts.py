@@ -341,6 +341,30 @@ def nonsteam_shortcuts() -> dict:
     return merged
 
 
+_ACF_NAME_RE = re.compile(r'"name"\s+"((?:[^"\\]|\\.)*)"', re.IGNORECASE)
+
+
+def app_name(appid: int) -> str:
+    """The display name of a Steam app, signed or unsigned id: the non-Steam
+    shortcut's name, else the "name" entry of steamapps/appmanifest_<id>.acf in the
+    first library root that has that file, else "". Never raises."""
+    try:
+        aid = int(appid) & 0xFFFFFFFF
+        name = (nonsteam_shortcuts().get(aid) or {}).get("name")
+        if name:
+            return str(name)
+        for root in library_roots():
+            acf = root / "steamapps" / f"appmanifest_{aid}.acf"
+            if not acf.is_file():
+                continue
+            m = _ACF_NAME_RE.search(acf.read_text(errors="replace"))
+            # Steam escapes a quote or backslash inside a value with a backslash.
+            return re.sub(r"\\(.)", r"\1", m.group(1)) if m else ""
+    except Exception:
+        pass
+    return ""
+
+
 # ---- rungameid algebra --------------------------------------------------------
 
 def rungameid_of(appid: int) -> int:

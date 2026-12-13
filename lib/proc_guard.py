@@ -22,7 +22,7 @@ from typing import Iterator
 
 __all__ = ["process_running", "esde_running", "abort_if_esde_running",
            "emulator_running", "retroarch_running", "EMULATOR_PROCS",
-           "steam_app_running", "running_steam_appids"]
+           "steam_app_running", "running_steam_appids", "running_emulators"]
 
 # Where the process list is read from. A module constant so tests can point it at
 # a fake tree instead of depending on what happens to run on this machine.
@@ -267,6 +267,36 @@ def emulator_running(name: str) -> bool:
     Unknown names fall back to an exact process-name match on ``name``."""
     pattern, exact = EMULATOR_PROCS.get(name, (name, True))
     return process_running(pattern, exact=exact)
+
+
+def running_emulators() -> set[str]:
+    """Every name in ``EMULATOR_PROCS`` that is live, from ONE pass over the
+    process list, with the SAME verdict as ``emulator_running(name)``: an exact
+    entry compares the process name (comm) fully, any other searches its pattern in
+    the arguments joined with spaces (comm when there are none, like pgrep -f),
+    then the false-positive filters of ``process_running`` apply.
+
+    For the MAD Remote helper, which polls this to tell what is running: 18
+    pgrep calls per poll would cost far more than one walk of /proc. Raises
+    OSError when the process list cannot be read ("cannot tell")."""
+    compiled = {name: (re.compile(pattern), exact, pattern)
+                for name, (pattern, exact) in EMULATOR_PROCS.items()}
+    found: set[str] = set()
+    for _pid, comm, argv in _processes():
+        line = " ".join(argv) if argv else comm
+        # Same two tests as process_running's not-exact branch, evaluated once
+        # per process instead of once per pgrep call.
+        counts = (not _FALSE_POSITIVE_RE.search(line)
+                  and not _only_names_an_emulator(line.split(" ")))
+        for name, (rx, exact, pattern) in compiled.items():
+            if name in found:
+                continue
+            if exact:
+                if comm == pattern:
+                    found.add(name)
+            elif counts and rx.search(line):
+                found.add(name)
+    return found
 
 
 def retroarch_running() -> bool:

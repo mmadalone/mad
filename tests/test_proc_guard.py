@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -239,6 +240,111 @@ class UploadIsNotAnEmulator(unittest.TestCase):
     def test_shell_with_a_game_path_naming_a_script_late_still_counts(self):
         line = "bash /x/run.sh --a --b /y/deck-cloud.sh /z/Ryujinx.AppImage"
         self.assertEqual(self.running(line), [True, False, False])
+
+
+# One table of realistic process entries: name -> (comm, argv).
+_FLATPAK = ["flatpak", "run"]
+TABLE = {
+    "retroarch": ("retroarch", ["/usr/bin/retroarch", "-L", "core.so", "g.zip"]),
+    "dolphin-emu": ("dolphin-emu", ["/usr/bin/dolphin-emu", "-b", "-e", "g.rvz"]),
+    "cemu": ("Cemu", ["/usr/bin/Cemu", "-g", "g.wua"]),
+    "rpcs3": ("rpcs3", ["/usr/bin/rpcs3", "--no-gui", "g.iso"]),
+    "supermodel": ("supermodel", ["/usr/bin/supermodel", "g.zip", "-fullscreen"]),
+    "pcsx2-qt": ("pcsx2-qt", ["/usr/bin/pcsx2-qt", "-batch", "g.iso"]),
+    "pcsx2x6 mount": ("pcsx2-qt", ["/tmp/.mount_pcsx2x6Ab12/usr/bin/pcsx2-qt",
+                                   "g.iso"]),
+    "xemu launcher": ("flatpak", _FLATPAK + ["app.xemu.xemu", "-dvd_path", "g.iso"]),
+    "xemu app": ("xemu", ["/app/bin/xemu", "-dvd_path", "g.iso"]),
+    "ppsspp launcher": ("flatpak", _FLATPAK + ["org.ppsspp.PPSSPP", "g.iso"]),
+    "ppsspp app": ("PPSSPPSDL", ["/app/bin/PPSSPPSDL", "g.iso"]),
+    "flycast launcher": ("flatpak", _FLATPAK + ["org.flycast.Flycast", "g.chd"]),
+    "flycast app": ("flycast", ["/app/bin/flycast", "g.chd"]),
+    "duckstation launcher": ("flatpak", _FLATPAK
+                             + ["org.duckstation.DuckStation", "g.chd"]),
+    "duckstation app": ("duckstation-qt", ["/app/bin/duckstation-qt", "g.chd"]),
+    "model2": ("umu-run", ["python3", "/usr/bin/umu-run", "./EMULATOR.EXE", "vf2"]),
+    "model2 wine": ("EMULATOR.EXE", ["Z:\\home\\deck\\m2\\EMULATOR.EXE", "vf2"]),
+    "ikemen": ("Ikemen_GO_Linux", ["./Ikemen_GO_Linux", "-p1.ai", "1"]),
+    "hypseus": ("hypseus.bin", ["/home/deck/hypseus/hypseus.bin", "lair",
+                                "vldp", "-framefile", "lair.txt"]),
+    "shadps4": ("Shadps4-qt", ["/tmp/.mount_Shadps4Cd34/usr/bin/Shadps4-qt",
+                               "g.pkg"]),
+    "eden": ("eden", ["/home/deck/Applications/eden.AppImage", "-f", "-g", "g.nsp"]),
+    "citron": ("citron", ["/tmp/.mount_citronEf56/usr/bin/citron", "-f", "g.nsp"]),
+    "ryujinx": ("Ryujinx", ["/home/deck/Applications/Ryujinx.AppImage", "g.nsp"]),
+    "quit watcher": ("python3", ["python3", "quit-combo-watcher.py", "--quit-cmd",
+                                 "pkill -TERM -f 'Eden|Yuzu|Suyu|Ryujinx'; sleep 2"]),
+    "claude naming ES-DE": ("claude", ["claude", "daemon", "run", "--cwd",
+                                       "/home/deck/esde-build/ES-DE"]),
+    "upload": ("rclone", ["nice", "-n", "19", "ionice", "-c", "3", "rclone", "copy",
+                          "/home/deck/.config", "mega:s", "--exclude",
+                          "ryujinx/games/**", "--exclude", "pcsx2/textures/**"]),
+    "upload by script": ("bash", ["/bin/bash", "/x/deck-cloud.sh", "push",
+                                  "Ryujinx", "eden", "citron"]),
+    "idle shell": ("bash", ["-bash"]),
+    "kernel thread": ("kworker/0:1", []),
+}
+
+
+class StaysInStepWithEmulatorRunning(ProcTree):
+    """running_emulators() (one /proc pass) and emulator_running(name) (one pgrep
+    each) must give the same verdict for every name. The fake pgrep below works on
+    the same table, with pgrep's own semantics: -x compares the process name
+    fully, -f searches the arguments joined with spaces."""
+
+    def fake_pgrep(self, entries):
+        def fake(cmd, **_kw):
+            flag, pattern = cmd[1], cmd[2]
+            hits = []
+            for i, (comm, argv) in enumerate(entries):
+                if flag == "-x":
+                    ok = re.fullmatch(pattern, comm) is not None
+                else:
+                    ok = re.search(pattern, " ".join(argv) if argv else comm)
+                if ok:
+                    hits.append(f"{100 + i} {' '.join(argv) if argv else comm}\n")
+            return subprocess.CompletedProcess(cmd, 0 if hits else 1,
+                                               "".join(hits), "")
+        return mock.patch.object(proc_guard.subprocess, "run", side_effect=fake)
+
+    def both(self, entries):
+        for d in os.listdir(self.root):
+            shutil.rmtree(os.path.join(self.root, d))
+        fake_proc(self.root, {i + 1: e for i, e in enumerate(entries)})
+        with self.fake_pgrep(entries):
+            by_pgrep = {n for n in proc_guard.EMULATOR_PROCS
+                        if proc_guard.emulator_running(n)}
+        return proc_guard.running_emulators(), by_pgrep
+
+    def test_every_entry_alone(self):
+        for label, entry in TABLE.items():
+            mine, theirs = self.both([entry])
+            self.assertEqual(mine, theirs, label)
+
+    def test_the_whole_table_at_once(self):
+        mine, theirs = self.both(list(TABLE.values()))
+        self.assertEqual(mine, theirs)
+        self.assertGreater(len(mine), 10)    # the table really exercises them
+
+    def test_some_verdicts_are_what_we_expect(self):
+        expect = {
+            "upload": set(), "upload by script": set(), "quit watcher": set(),
+            "claude naming ES-DE": set(), "idle shell": set(),
+            "kernel thread": set(), "ryujinx": {"ryujinx"},
+            "eden": {"eden"}, "citron": {"citron"}, "xemu launcher": {"xemu"},
+            "model2": {"model2"}, "ikemen": {"mugen"}, "hypseus": {"hypseus"},
+            "shadps4": {"shadps4"}, "retroarch": {"retroarch"},
+            "pcsx2x6 mount": {"pcsx2", "pcsx2x6"},
+        }
+        for label, want in expect.items():
+            mine, _ = self.both([TABLE[label]])
+            self.assertEqual(mine, want, label)
+
+    def test_unlistable_proc_raises(self):
+        with mock.patch.object(proc_guard, "_PROC",
+                               os.path.join(self.root, "missing")):
+            with self.assertRaises(OSError):
+                proc_guard.running_emulators()
 
 
 if __name__ == "__main__":

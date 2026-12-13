@@ -229,10 +229,10 @@ EMULATOR_PROCS: dict[str, tuple[str, bool]] = {
     # while pcsx2x6 runs — harmless (just a spurious "running" warning); in
     # practice you can't have a game and the MAD panel open at once.
     "pcsx2x6": ("pcsx2x6", False),
-    # xemu (Original Xbox) runs as `flatpak run app.xemu.xemu`. Match the app id in
-    # the command line (-f): both the flatpak launcher and the app process carry it,
-    # whereas the inner binary's comm is unreliable for an exact (-x) match.
-    "xemu": ("app\\.xemu\\.xemu", False),
+    # xemu (Original Xbox) is a flatpak. `flatpak run app.xemu.xemu` replaces itself
+    # with `bwrap --args N -- xemu ...` within a tenth of a second, so the app id is
+    # gone while the game runs: match the program as its own word as well.
+    "xemu": ("app\\.xemu\\.xemu|(^|[/ ])xemu( |$)", False),
     "supermodel": ("supermodel", True),
     # Ryujinx (canary) AppImage — match its path/inner name (pgrep -f), like eden.
     "ryujinx": ("[Rr]yujinx", False),
@@ -250,14 +250,15 @@ EMULATOR_PROCS: dict[str, tuple[str, bool]] = {
     # exact process-name match (pgrep -x) is unreliable, whereas both the umu
     # launcher and the Wine process carry EMULATOR.EXE in their argv.
     "model2": ("EMULATOR\\.EXE", False),
-    # Flatpak emulators (added for the P7 emulator-config restore guard): match the flatpak APP ID in the
-    # command line (-f) - both the flatpak launcher and the app process carry it (like xemu above), whereas
-    # the inner binary's comm is unreliable for an exact (-x) match. The app id is a stable fact (the
-    # flatpak dir name). Standalone-AppImage emulators not listed (mame/supermodel already above) fall back
-    # to an exact process-name match.
-    "ppsspp": ("org\\.ppsspp\\.PPSSPP", False),
-    "flycast": ("org\\.flycast\\.Flycast", False),
-    "duckstation": ("org\\.duckstation\\.DuckStation", False),
+    # Emulators for the P7 emulator-config restore guard. PPSSPP and Flycast are
+    # flatpaks: like xemu above, the app id shows only for the first instant, then
+    # the line is `bwrap ... -- PPSSPPSDL ...`. "flycast" must be a whole word, or
+    # RetroArch with flycast_libretro.so would count. DuckStation is an AppImage on
+    # this rig and a flatpak elsewhere, so both forms are listed. An AppImage emulator
+    # with no entry here falls back to an exact process-name match.
+    "ppsspp": ("org\\.ppsspp\\.PPSSPP|PPSSPPSDL", False),
+    "flycast": ("org\\.flycast\\.Flycast|(^|[/ ])flycast( |$)", False),
+    "duckstation": ("org\\.duckstation\\.DuckStation|DuckStation[^/ ]*\\.AppImage|duckstation-qt", False),
     # shadPS4 (PS4) runs from Shadps4-qt.AppImage (mount path/inner name `shadps4`); Hypseus (LaserDisc) runs
     # as hypseus.bin. Match the name in the command line (pgrep -f) - the AppImage/mount comm is unreliable
     # for an exact match.

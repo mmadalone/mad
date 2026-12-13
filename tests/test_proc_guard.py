@@ -298,6 +298,7 @@ class UploadIsNotAnEmulator(unittest.TestCase):
 
 # One table of realistic process entries: name -> (comm, argv).
 _FLATPAK = ["flatpak", "run"]
+_BWRAP = ["bwrap", "--args", "76", "--"]
 TABLE = {
     "retroarch": ("retroarch", ["/usr/bin/retroarch", "-L", "core.so", "g.zip"]),
     "dolphin-emu": ("dolphin-emu", ["/usr/bin/dolphin-emu", "-b", "-e", "g.rvz"]),
@@ -307,15 +308,29 @@ TABLE = {
     "pcsx2-qt": ("pcsx2-qt", ["/usr/bin/pcsx2-qt", "-batch", "g.iso"]),
     "pcsx2x6 mount": ("pcsx2-qt", ["/tmp/.mount_pcsx2x6Ab12/usr/bin/pcsx2-qt",
                                    "g.iso"]),
+    # `flatpak run` is there for an instant only, then it has become bwrap with the
+    # program (and its own line inside the sandbox). Firefox runs the same way here.
     "xemu launcher": ("flatpak", _FLATPAK + ["app.xemu.xemu", "-dvd_path", "g.iso"]),
-    "xemu app": ("xemu", ["/app/bin/xemu", "-dvd_path", "g.iso"]),
+    "xemu bwrap": ("bwrap", _BWRAP + ["xemu", "-dvd_path", "/roms/xbox/g.iso"]),
+    "xemu app": ("xemu", ["xemu", "-dvd_path", "/roms/xbox/g.iso"]),
     "ppsspp launcher": ("flatpak", _FLATPAK + ["org.ppsspp.PPSSPP", "g.iso"]),
+    "ppsspp bwrap": ("bwrap", _BWRAP + ["PPSSPPSDL", "/roms/psp/g.iso"]),
     "ppsspp app": ("PPSSPPSDL", ["/app/bin/PPSSPPSDL", "g.iso"]),
     "flycast launcher": ("flatpak", _FLATPAK + ["org.flycast.Flycast", "g.chd"]),
+    "flycast bwrap": ("bwrap", _BWRAP + ["flycast", "/roms/dreamcast/g.chd"]),
     "flycast app": ("flycast", ["/app/bin/flycast", "g.chd"]),
     "duckstation launcher": ("flatpak", _FLATPAK
                              + ["org.duckstation.DuckStation", "g.chd"]),
-    "duckstation app": ("duckstation-qt", ["/app/bin/duckstation-qt", "g.chd"]),
+    "duckstation AppImage": ("DuckStation.App", [
+        "/home/deck/Applications/DuckStation.AppImage", "-batch", "g.chd"]),
+    "duckstation app": ("duckstation-qt", [
+        "/tmp/.mount_DuckStx/usr/bin/duckstation-qt", "g.chd"]),
+    "another flatpak": ("bwrap", _BWRAP + ["firefox", "https://example.org/xemu-guide"]),
+    "retroarch flatpak, flycast core": ("retroarch", [
+        "retroarch", "-L", "/var/config/retroarch/cores/flycast_libretro.so", "g.chd"]),
+    "upload of the xemu folder": ("rclone", [
+        "/home/deck/Emulation/tools/bin/rclone", "copy", "/home/deck/Emulation/storage/xemu",
+        "s4:x"]),
     "model2": ("umu-run", ["python3", "/usr/bin/umu-run", "./EMULATOR.EXE", "vf2"]),
     "model2 wine": ("EMULATOR.EXE", ["Z:\\home\\deck\\m2\\EMULATOR.EXE", "vf2"]),
     "ikemen": ("Ikemen_GO_Linux", ["./Ikemen_GO_Linux", "-p1.ai", "1"]),
@@ -384,7 +399,8 @@ class StaysInStepWithEmulatorRunning(ProcTree):
     def test_the_whole_table_at_once(self):
         mine, theirs = self.both(list(TABLE.values()))
         self.assertEqual(mine, theirs)
-        self.assertGreater(len(mine), 10)    # the table really exercises them
+        # Every emulator has a row, so a new entry needs one too.
+        self.assertEqual(mine, set(proc_guard.EMULATOR_PROCS))
 
     def test_one_walk_over_the_process_list(self):
         with mock.patch.object(proc_guard, "_processes",
@@ -400,6 +416,12 @@ class StaysInStepWithEmulatorRunning(ProcTree):
             "launcher script": set(), "eden without arguments": {"eden"},
             "filtered word in a game path": {"retroarch"},
             "eden": {"eden"}, "citron": {"citron"}, "xemu launcher": {"xemu"},
+            "xemu bwrap": {"xemu"}, "xemu app": {"xemu"},
+            "ppsspp bwrap": {"ppsspp"}, "ppsspp app": {"ppsspp"},
+            "flycast bwrap": {"flycast"}, "flycast app": {"flycast"},
+            "duckstation AppImage": {"duckstation"}, "duckstation app": {"duckstation"},
+            "another flatpak": set(), "upload of the xemu folder": set(),
+            "retroarch flatpak, flycast core": {"retroarch"},
             "model2": {"model2"}, "ikemen": {"mugen"}, "hypseus": {"hypseus"},
             "shadps4": {"shadps4"}, "retroarch": {"retroarch"},
             "pcsx2x6 mount": {"pcsx2", "pcsx2x6"},

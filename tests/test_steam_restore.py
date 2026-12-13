@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from lib import game_files, granular_backup as gb, proc_guard, steam_shortcuts as ss
+from tests.test_proc_guard import fake_proc
 
 APPID = 4108777888
 
@@ -446,12 +447,16 @@ class SymlinkEscape(unittest.TestCase):
 
 
 class RunningGuard(unittest.TestCase):
-    def test_steam_app_running_pattern_is_pgrep_ere(self):
-        # POSIX ERE: no \b - the appid is anchored with (space|end) instead.
-        with mock.patch.object(proc_guard, "process_running",
-                               return_value=False) as pr:
-            proc_guard.steam_app_running(4108)
-        pr.assert_called_once_with(r"AppId=4108( |$)")
+    def test_steam_app_running_sees_the_launcher_line(self):
+        # The old pgrep pattern found this line and then threw it away as a
+        # "false positive" (reaper / SteamLaunch), so the guard never fired.
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_proc(tmp, {100: ("reaper", [
+                "/home/deck/.local/share/Steam/ubuntu12_32/reaper",
+                "SteamLaunch", "AppId=4108", "--", "/x/game.sh"])})
+            with mock.patch.object(proc_guard, "_PROC", tmp):
+                self.assertTrue(proc_guard.steam_app_running(4108))
+                self.assertFalse(proc_guard.steam_app_running(4109))
 
     def _manifest(self):
         m = gb.backup_manifest.new_manifest("granular", created="20260101T000000")
@@ -555,6 +560,41 @@ class RoundTrip(unittest.TestCase):
                 with mock.patch.object(proc_guard, "steam_app_running",
                                        return_value=True):
                     with self.assertRaisesRegex(RuntimeError, "The Punisher"):
+                        gb.restore_game_assets(Path(out["path"]).as_posix(), games,
+                                               "20260102T000000", lambda ev: None,
+                                               lambda: False)
+
+    def test_restore_refuses_while_the_launcher_line_is_in_proc(self):
+        # Same as above but through the real proc_guard: only the fake /proc
+        # shows Steam's launcher line for the game, nothing is mocked in between.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            cd = home / ".local/share/Steam/steamapps/compatdata" / str(APPID)
+            (cd / "pfx").mkdir(parents=True)
+            (cd / "version").write_text("9")
+            dest = Path(tmp) / "backups"
+            dest.mkdir()
+            fake = Path(tmp) / "proc"
+            fake.mkdir()
+            games = [{"system": "steam", "stem": "Punisher", "keys": ["prefix"]}]
+            nsg = {"Punisher": {"appid": APPID, "rgid": 1, "alive": True,
+                                "name": "The Punisher", "sh": "/x/P.sh"}}
+            ps = _providers(home)
+            with ps[0], ps[1], ps[2], ps[3], ps[4], \
+                 mock.patch.object(ss, "nonsteam_games", return_value=nsg), \
+                 mock.patch.object(ss, "is_lutris", return_value=False), \
+                 mock.patch.object(ss, "compatdata_dir", return_value=cd), \
+                 mock.patch.object(gb, "es_gamelist_record",
+                                   return_value={"name": "The Punisher"}):
+                out = gb.backup_game_assets(games, str(dest), "20260101T000000",
+                                            lambda ev: None, lambda: False)
+                fake_proc(str(fake), {200: ("reaper", [
+                    "/home/deck/.local/share/Steam/ubuntu12_32/reaper",
+                    "SteamLaunch", f"AppId={APPID}", "--", "/x/P.sh"])})
+                with mock.patch.object(proc_guard, "_PROC", str(fake)):
+                    with self.assertRaisesRegex(
+                            RuntimeError,
+                            "close The Punisher before restoring its files"):
                         gb.restore_game_assets(Path(out["path"]).as_posix(), games,
                                                "20260102T000000", lambda ev: None,
                                                lambda: False)

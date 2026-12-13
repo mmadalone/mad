@@ -15,11 +15,18 @@ Pure stdlib; safe to import either from a top-level script
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
+from typing import Iterator
 
 __all__ = ["process_running", "esde_running", "abort_if_esde_running",
-           "emulator_running", "retroarch_running", "EMULATOR_PROCS"]
+           "emulator_running", "retroarch_running", "EMULATOR_PROCS",
+           "steam_app_running", "running_steam_appids"]
+
+# Where the process list is read from. A module constant so tests can point it at
+# a fake tree instead of depending on what happens to run on this machine.
+_PROC = "/proc"
 
 # The ES-DE process matches BOTH the AppImage process name 'ES-DE' AND the
 # legacy 'emulationstation' binary — the alternation is intentional, do NOT
@@ -94,19 +101,77 @@ def esde_running() -> bool:
     return process_running(ESDE_PATTERN)
 
 
+def _processes() -> Iterator[tuple[int, str, list[str]]]:
+    """Yield (pid, comm, argv) for every process, from ONE listing of ``_PROC``.
+    argv is /proc/<pid>/cmdline split at NUL (no empty trailing item), comm is
+    /proc/<pid>/comm without its newline. A process that vanishes or cannot be
+    read while we look is skipped. OSError when ``_PROC`` itself cannot be
+    listed, so a caller can tell "nothing running" from "cannot tell"."""
+    for name in os.listdir(_PROC):
+        if not (name.isascii() and name.isdigit()):
+            continue
+        base = os.path.join(_PROC, name)
+        try:
+            with open(os.path.join(base, "cmdline"), "rb") as f:
+                raw = f.read()
+            with open(os.path.join(base, "comm"), "rb") as f:
+                comm = f.read().decode("utf-8", "replace").rstrip("\n")
+        except OSError:
+            continue
+        argv = [a.decode("utf-8", "replace") for a in raw.split(b"\0")]
+        if argv and argv[-1] == "":
+            argv.pop()
+        yield int(name), comm, argv
+
+
+def _steam_launch_appid(argv: list[str]) -> int | None:
+    """AppId of one Steam launcher line, or None. Same rule as parseCmdline in
+    es-app/src/SteamReaper.h of the ES-DE fork: `reaper SteamLaunch ... AppId=<n>`,
+    only arguments before "--" count (after it is the game's own command line)."""
+    if len(argv) < 3:
+        return None
+    if os.path.basename(argv[0]) != "reaper" or argv[1] != "SteamLaunch":
+        return None
+    for arg in argv[2:]:
+        if arg == "--":
+            break
+        if not arg.startswith("AppId="):
+            continue
+        digits = arg[6:]
+        if not (1 <= len(digits) <= 10 and all(c in "0123456789" for c in digits)):
+            return None
+        value = int(digits)
+        return value if 1 <= value <= 0xFFFFFFFF else None
+    return None
+
+
+def running_steam_appids() -> set[int]:
+    """AppIds of every game Steam is running right now. Steam starts every game
+    through its reaper wrapper (`.../reaper SteamLaunch AppId=<id> -- <command>`),
+    so non-Steam shortcuts, ES-DE itself included, are in the result too. Mirrors
+    the rule of parseCmdline in es-app/src/SteamReaper.h of the ES-DE fork.
+    Raises OSError when the process list cannot be read: that means "cannot
+    tell", not "nothing is running"."""
+    found = set()
+    for _pid, _comm, argv in _processes():
+        appid = _steam_launch_appid(argv)
+        if appid is not None:
+            found.add(appid)
+    return found
+
+
 def steam_app_running(appid: int) -> bool:
-    """True iff Steam is currently running the given app. Steam spawns every launch
-    (Steam-proper AND non-Steam shortcuts) through its reaper wrapper, whose command
-    line carries `AppId=<appid>` — so this guards a non-Steam game's prefix/saves
-    restore without ever requiring Steam itself to be closed (ES-DE runs UNDER Steam
-    in Game Mode, so a coarse "close Steam" gate would brick the feature). POSIX ERE
-    (pgrep -f): no \\b, so anchor the number with (space|end). Fails open like every
-    process_running caller — pattern validated on-device during WS2 verification."""
+    """True iff Steam is currently running the given app (Steam-proper AND
+    non-Steam shortcuts), so a non-Steam game's prefix/saves restore can be
+    refused without ever requiring Steam itself to be closed (ES-DE runs UNDER
+    Steam in Game Mode, so a coarse "close Steam" gate would brick the feature).
+    The id may be in signed or unsigned 32-bit form (Steam's vdf stores shortcut
+    ids signed). Never raises: False when it cannot tell, like every guard here."""
     try:
-        aid = int(appid)
-    except (TypeError, ValueError):
+        wanted = int(appid) & 0xFFFFFFFF
+        return wanted in running_steam_appids()
+    except (TypeError, ValueError, OSError):
         return False
-    return process_running(rf"AppId={aid}( |$)")
 
 
 # Logical emulator name → (pgrep pattern, exact?). The MAD config pages use this

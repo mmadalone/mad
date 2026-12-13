@@ -170,3 +170,11 @@ gamescope-focus.log; PauseGames code: installed `~/homebrew/plugins/SDH-PauseGam
 - Set it: `xprop -display :0 -root -f GAMESCOPE_XWAYLAND_MODE_CONTROL 32c -set GAMESCOPE_XWAYLAND_MODE_CONTROL
   <server>,<width>,<height>,0`. gamescope removes the property after reading it. Which server a display is:
   `GAMESCOPE_XWAYLAND_SERVER_ID` on its root window. Every game-end does this: hooks/game-end/00-a-screen-size-restore.sh.
+
+## Steam stays on "ABORT GAME" after a game has quit (2026-12-13, cause not proven)
+- The game has exited (gameprocess_log.txt: `Remove <appid> from running list`), but Steam's interface keeps its loading screen:
+  focus stays 769, ES-DE stays paused by SDH-PauseGames. Waking ES-DE (SIGCONT) does not help. Way out: Steam button, pick ES-DE.
+- `~/.local/share/Steam/logs/webhelper_js.txt` shows `Uncaught RangeError: Maximum call stack size exceeded` at every such quit
+  (3 of 3) and at none of the good ones. First seen after Steam had been running for 4 h 20 min.
+- Done: Steam restarted, Decky plugin Controller Tools uninstalled (a disabled plugin still loads its screen part and retried
+  a socket every 10 s). If it returns: PlayTime next, its patch is the last thing logged before the error.

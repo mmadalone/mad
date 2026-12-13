@@ -593,22 +593,24 @@ class AppName(unittest.TestCase):
         (d / f"appmanifest_{appid}.acf").write_text(
             '"AppState"\n{\n\t"appid"\t\t"%d"\n%s}\n' % (appid, body))
 
-    def _names(self, shortcuts, roots):
+    def _patched(self, shortcuts, roots):
         return (mock.patch.object(ss, "nonsteam_shortcuts", return_value=shortcuts),
                 mock.patch.object(ss, "library_roots", return_value=roots))
 
     def test_shortcut_name_wins_signed_or_unsigned(self):
         shortcuts = {APPID: {"name": "The Punisher", "exe": "", "start_dir": ""}}
-        a, b = self._names(shortcuts, [])
-        with a, b:
-            self.assertEqual(ss.app_name(APPID), "The Punisher")
-            self.assertEqual(ss.app_name(APPID - (1 << 32)), "The Punisher")
+        with tempfile.TemporaryDirectory() as tmp:
+            self._manifest(Path(tmp), APPID, '\t"name"\t\t"Not this one"\n')
+            a, b = self._patched(shortcuts, [Path(tmp)])
+            with a, b:
+                self.assertEqual(ss.app_name(APPID), "The Punisher")
+                self.assertEqual(ss.app_name(APPID - (1 << 32)), "The Punisher")
 
     def test_manifest_name_of_a_steam_game(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self._manifest(root, 220, '\t"name"\t\t"Half-Life 2"\n')
-            a, b = self._names({}, [root])
+            a, b = self._patched({}, [root])
             with a, b:
                 self.assertEqual(ss.app_name(220), "Half-Life 2")
 
@@ -616,7 +618,7 @@ class AppName(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self._manifest(root, 7, '\t"name"\t\t"The \\"Best\\" C:\\\\Game"\n')
-            a, b = self._names({}, [root])
+            a, b = self._patched({}, [root])
             with a, b:
                 self.assertEqual(ss.app_name(7), 'The "Best" C:\\Game')
 
@@ -625,20 +627,20 @@ class AppName(unittest.TestCase):
             r1, r2 = Path(t1), Path(t2)
             self._manifest(r2, 220, '\t"name"\t\t"Second"\n')
             self._manifest(r1, 220, '\t"name"\t\t"First"\n')
-            a, b = self._names({}, [Path(t1) / "nolibrary", r1, r2])
+            a, b = self._patched({}, [Path(t1) / "nolibrary", r1, r2])
             with a, b:
                 self.assertEqual(ss.app_name(220), "First")
 
     def test_unknown_app_is_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
-            a, b = self._names({}, [Path(tmp)])
+            a, b = self._patched({}, [Path(tmp)])
             with a, b:
                 self.assertEqual(ss.app_name(999), "")
 
     def test_manifest_without_a_name_is_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             self._manifest(Path(tmp), 5, '\t"installdir"\t\t"x"\n')
-            a, b = self._names({}, [Path(tmp)])
+            a, b = self._patched({}, [Path(tmp)])
             with a, b:
                 self.assertEqual(ss.app_name(5), "")
 

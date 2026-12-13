@@ -598,6 +598,15 @@ class RoundTrip(unittest.TestCase):
                         gb.restore_game_assets(Path(out["path"]).as_posix(), games,
                                                "20260102T000000", lambda ev: None,
                                                lambda: False)
+                    # The category page restores through a second door with its own check.
+                    m = gb.backup_manifest.read(out["path"])
+                    ids = [{"system": "steam", "id": it["id"]}
+                           for it in gb.backup_manifest.items(m, "steam", "steam")]
+                    self.assertTrue(ids)
+                    with self.assertRaisesRegex(RuntimeError, "The Punisher"):
+                        gb.restore_selection(Path(out["path"]).as_posix(), ids, "steam",
+                                             "20260102T000000", lambda ev: None,
+                                             lambda: False)
 
 
 class PlanParity(unittest.TestCase):

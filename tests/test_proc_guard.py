@@ -1,7 +1,8 @@
 """lib/proc_guard, the process guards, against a fake /proc tree.
 
-Nothing here looks at what really runs on the machine: every test points
-proc_guard._PROC at a temp folder holding one directory per fake process.
+Nothing here looks at what really runs on the machine: the tests point
+proc_guard._PROC at a temp folder holding one directory per fake process, or fake
+pgrep's output.
 
 Run: python3 -m unittest tests.test_proc_guard -v
 """
@@ -53,12 +54,18 @@ class ProcessListing(ProcTree):
 
     def test_non_numeric_entries_are_ignored(self):
         self.put(p7=("sleep", ["sleep"]))
-        os.makedirs(os.path.join(self.root, "self"))
+        # Complete, as in the real /proc: only its name keeps it out.
+        fake_proc(self.root, {"self": ("python3", ["python3"])})
         self.assertEqual([p[0] for p in proc_guard._processes()], [7])
 
     def test_a_process_that_vanished_is_skipped(self):
         self.put(p7=("sleep", ["sleep"]))
         os.makedirs(os.path.join(self.root, "8"))     # no cmdline, no comm
+        self.assertEqual([p[0] for p in proc_guard._processes()], [7])
+
+    def test_a_process_that_cannot_be_read_is_skipped(self):
+        self.put(p7=("sleep", ["sleep"]))
+        os.makedirs(os.path.join(self.root, "8", "cmdline"))     # a folder: read fails
         self.assertEqual([p[0] for p in proc_guard._processes()], [7])
 
     def test_unlistable_proc_raises(self):
@@ -87,6 +94,34 @@ class RunningSteamAppids(ProcTree):
         self.put(p1=("reaper", [REAPER, "SteamLaunch", "AppId=3250635768", "--",
                                 "/home/deck/Applications/ES-DE.AppImage"]))
         self.assertEqual(self.ids(), {3250635768})
+
+    def test_esde_and_its_game_are_both_reported(self):
+        # The normal case in Game Mode: ES-DE is a Steam shortcut itself.
+        self.put(p1=("reaper", [REAPER, "SteamLaunch", "AppId=3250635768", "--",
+                                "/home/deck/Applications/ES-DE.AppImage"]),
+                 p2=("reaper", [REAPER, "SteamLaunch", "AppId=4108777888", "--",
+                                "/x/P.sh"]))
+        self.assertEqual(self.ids(), {3250635768, 4108777888})
+
+    def test_other_processes_do_not_stop_the_search(self):
+        # Kernel threads have no arguments; an argument need not be UTF-8.
+        self.put(p2=("kthreadd", []), p3=("x", ["/x/odd"]),
+                 p6=("reaper", [REAPER, "SteamLaunch", "AppId=220", "--", "x"]))
+        with open(os.path.join(self.root, "3", "cmdline"), "wb") as f:
+            f.write(b"/x/\xff\0")
+        self.assertEqual(self.ids(), {220})
+
+    def test_the_rule_of_parseCmdline(self):
+        for args, want in (
+                (["Other", "AppId=41", "--", "x"], set()),
+                (["SteamLaunch", "-v", "AppId=41", "--", "x"], {41}),
+                (["SteamLaunch", "AppId=41", "AppId=42", "--", "x"], {41}),
+                (["SteamLaunch", "AppId=x", "AppId=42", "--", "x"], set()),
+                (["SteamLaunch", "AppId=", "--", "x"], set()),
+                (["SteamLaunch", "AppId=+41", "--", "x"], set()),
+                (["SteamLaunch", "AppId=4294967295", "--", "x"], {4294967295})):
+            self.put(p1=("reaper", [REAPER, *args]))
+            self.assertEqual(self.ids(), want, args)
 
     def test_words_only_after_the_separator_do_not_count(self):
         self.put(p1=("reaper", [REAPER, "SteamLaunch", "--", "AppId=99"]))
@@ -186,6 +221,7 @@ def _pgrep_says(*lines: str):
     """A fake subprocess.run for `pgrep -af PATTERN`: prints the 'pid cmdline'
     lines whose command line matches the pattern, exit 1 when none do."""
     def fake(cmd, **_kw):
+        assert cmd[:2] == ["pgrep", "-af"], cmd
         pattern = cmd[-1]
         hits = [f"{100 + i} {ln}\n" for i, ln in enumerate(lines)
                 if re.search(pattern, ln)]
@@ -196,8 +232,12 @@ def _pgrep_says(*lines: str):
 class UploadIsNotAnEmulator(unittest.TestCase):
     def setUp(self):
         self.excl = _excl_rclone()
-        self.upload = ["rclone", "copy", "/home/deck/.config", "mega:saves",
-                       *self.excl, "-L", "--bwlimit", "2M"]
+        self.upload = self.upload_of("/home/deck/.config/retroarch")
+
+    def upload_of(self, folder):
+        # As deck-cloud.sh runs it: $BIN/rclone by its full path, one copy per folder.
+        return ["/home/deck/Emulation/tools/bin/rclone", "copy", folder,
+                "s4:steamdeck/precious/x", *self.excl, "-L", "--bwlimit", "0"]
 
     def running(self, *cmds, names=("ryujinx", "eden", "citron")):
         with _pgrep_says(*cmds):
@@ -209,6 +249,19 @@ class UploadIsNotAnEmulator(unittest.TestCase):
 
     def test_plain_upload_line(self):
         self.assertEqual(self.running(" ".join(self.upload)), [False] * 3)
+
+    def test_upload_of_the_emulators_own_folders(self):
+        for folder in ("Ryujinx", "eden", "citron"):
+            line = " ".join(self.upload_of(f"/home/deck/.local/share/{folder}"))
+            self.assertEqual(self.running(line), [False] * 3, folder)
+
+    def test_every_tool_and_shell(self):
+        for prog in ("rclone", "tar", "du", "rsync", "nice", "ionice"):
+            line = f"/usr/bin/{prog} /x/Ryujinx /x/eden /x/citron"
+            self.assertEqual(self.running(line), [False] * 3, prog)
+        for shell in ("bash", "sh", "dash", "zsh"):
+            line = f"/bin/{shell} /x/deck-backup.sh Ryujinx eden citron"
+            self.assertEqual(self.running(line), [False] * 3, shell)
 
     def test_nice_and_ionice_wrappers(self):
         line = " ".join(["nice", "-n", "19", "ionice", "-c", "3", *self.upload])
@@ -234,8 +287,9 @@ class UploadIsNotAnEmulator(unittest.TestCase):
 
     def test_game_path_with_rclone_or_tar_still_counts(self):
         for word in ("rclone", "tar", "du", "rsync", "nice"):
-            line = f"/home/deck/Applications/Ryujinx.AppImage /roms/{word}/g.nsp"
-            self.assertEqual(self.running(line), [True, False, False], word)
+            for path in (f"/roms/{word}/g.nsp", f"/roms/Cirque {word} Soleil.nsp"):
+                line = f"/home/deck/Applications/Ryujinx.AppImage {path}"
+                self.assertEqual(self.running(line), [True, False, False], path)
 
     def test_shell_with_a_game_path_naming_a_script_late_still_counts(self):
         line = "bash /x/run.sh --a --b /y/deck-cloud.sh /z/Ryujinx.AppImage"
@@ -281,6 +335,11 @@ TABLE = {
                           "ryujinx/games/**", "--exclude", "pcsx2/textures/**"]),
     "upload by script": ("bash", ["/bin/bash", "/x/deck-cloud.sh", "push",
                                   "Ryujinx", "eden", "citron"]),
+    "launcher script": ("pcsx2-qt.sh", ["/bin/bash", "/x/launchers/pcsx2-qt.sh", "g"]),
+    "filtered word in a game path": ("retroarch", ["/usr/bin/retroarch",
+                                                   "/roms/reaper/g.zip"]),
+    "eden without arguments": ("eden", []),
+    "tool path with a space": ("rclone", ["/x/my tools/rclone", "copy", "ryujinx"]),
     "idle shell": ("bash", ["-bash"]),
     "kernel thread": ("kworker/0:1", []),
 }
@@ -295,6 +354,7 @@ class StaysInStepWithEmulatorRunning(ProcTree):
     def fake_pgrep(self, entries):
         def fake(cmd, **_kw):
             flag, pattern = cmd[1], cmd[2]
+            assert flag in ("-x", "-af"), cmd
             hits = []
             for i, (comm, argv) in enumerate(entries):
                 if flag == "-x":
@@ -326,11 +386,19 @@ class StaysInStepWithEmulatorRunning(ProcTree):
         self.assertEqual(mine, theirs)
         self.assertGreater(len(mine), 10)    # the table really exercises them
 
+    def test_one_walk_over_the_process_list(self):
+        with mock.patch.object(proc_guard, "_processes",
+                               wraps=proc_guard._processes) as walk:
+            proc_guard.running_emulators()
+        walk.assert_called_once()
+
     def test_some_verdicts_are_what_we_expect(self):
         expect = {
             "upload": set(), "upload by script": set(), "quit watcher": set(),
             "claude naming ES-DE": set(), "idle shell": set(),
             "kernel thread": set(), "ryujinx": {"ryujinx"},
+            "launcher script": set(), "eden without arguments": {"eden"},
+            "filtered word in a game path": {"retroarch"},
             "eden": {"eden"}, "citron": {"citron"}, "xemu launcher": {"xemu"},
             "model2": {"model2"}, "ikemen": {"mugen"}, "hypseus": {"hypseus"},
             "shadps4": {"shadps4"}, "retroarch": {"retroarch"},

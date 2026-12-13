@@ -95,9 +95,12 @@ def process_running(pattern: str, *, exact: bool = False) -> bool:
     ``'ES-DE|emulationstation'``). Matches that are only our own quit machinery
     (quit-combo-watcher / pkill / pgrep — see ``_FALSE_POSITIVE_RE``) are
     ignored, so naming an emulator in a kill command can't masquerade as the
-    emulator running. ``exact=True`` → ``pgrep -x pattern``: the process NAME
-    must equal ``pattern`` exactly (mirrors ``systems_cmds._retroarch_running``'s
-    ``pgrep -x retroarch``); argv can't false-positive, so no filtering needed.
+    emulator running. So are copy and archive tools and our backup scripts
+    (``_only_names_an_emulator``): never use this search to ask whether one of
+    THOSE, or Steam's reaper, is running, the answer would always be no.
+    ``exact=True`` → ``pgrep -x pattern``: the process NAME must equal ``pattern``
+    exactly (mirrors ``systems_cmds._retroarch_running``'s ``pgrep -x retroarch``);
+    argv can't false-positive, so no filtering needed.
 
     Never raises — any failure to even spawn pgrep is treated as "not running"
     (same try/except as ``_retroarch_running``), so a guard can never itself
@@ -116,9 +119,10 @@ def process_running(pattern: str, *, exact: bool = False) -> bool:
         for line in out.stdout.splitlines():
             cmd = line.split(" ", 1)[1] if " " in line else line
             # pgrep -af joins the arguments with spaces, so this split is only
-            # approximate (a program path with a space is cut short). That can
-            # only make a name-only tool look like something else, i.e. count
-            # as running: the safe side for a guard.
+            # approximate: a program path with a space is cut short. A tool then
+            # counts as running, the safe side. The other way round needs an
+            # emulator inside a folder that begins with one of the tool words and
+            # a space ("nice games/..."), which no emulator of ours lives in.
             if (not _FALSE_POSITIVE_RE.search(cmd)
                     and not _only_names_an_emulator(cmd.split(" "))):
                 return True

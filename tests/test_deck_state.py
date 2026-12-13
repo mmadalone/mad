@@ -43,9 +43,15 @@ class TvConnected(unittest.TestCase):
         self.connector("card1-DP-1", "connected", "enabled")
         self.assertTrue(deck_state.tv_connected())
 
-    def test_hdmi_counts_too(self):
-        self.connector("card1-HDMI-A-1", "connected", "enabled")
-        self.assertTrue(deck_state.tv_connected())
+    def test_one_connected_among_others_is_enough(self):
+        # A disconnected or unreadable connector must not end the search.
+        for lit in ("card0-DP-1", "card0-DP-2", "card0-HDMI-A-1"):
+            with tempfile.TemporaryDirectory() as self.root, \
+                 mock.patch.object(deck_state, "_DRM", self.root):
+                for name in ("card0-DP-1", "card0-DP-2", "card0-HDMI-A-1"):
+                    self.connector(name, "connected" if name == lit else "disconnected")
+                os.makedirs(os.path.join(self.root, "card0-DP-0", "status"))
+                self.assertTrue(deck_state.tv_connected(), lit)
 
     def test_tv_connected_but_its_connector_is_disabled(self):
         # A picture forced to the Deck's own panel turns the TV connector off

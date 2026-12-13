@@ -158,3 +158,15 @@ gamescope-focus.log; PauseGames code: installed `~/homebrew/plugins/SDH-PauseGam
   (steamcompmgr.cpp:7344-7346, DRMBackend.cpp:1302) that forces the internal panel while docked.
   Commands, caveats and the ES-DE no-re-layout finding are in `uc-remote3-esde-integration.md`,
   section "Screen switch internal <-> TV". Not run live yet.
+
+## Screen size after a game (measured 2026-12-13, SteamOS 3.9.8, gamescope 3.16.30.2)
+- Steam sets the size of the game Xwayland (server 1, `DISPLAY=:1`) when an app STARTS and does not set it back
+  when a game ends. On a TV a game without its own resolution setting gets 1280x720. Seen with TMNT and
+  Blasphemous 2; OutRun 2006 (set to 1920x1080) left the size alone. Journal: `gamescope ... wlserver: Updating
+  mode for xwayland server #1: 1280x720@60`. Not known whether older SteamOS versions did the same.
+- ES-DE keeps drawing at its start size (`Application resolution` in es_log.txt) in a window that shrank with the
+  screen, so only the bottom left part is visible. Setting the size back repairs it without a restart
+  (screenshots before and after were identical).
+- Set it: `xprop -display :0 -root -f GAMESCOPE_XWAYLAND_MODE_CONTROL 32c -set GAMESCOPE_XWAYLAND_MODE_CONTROL
+  <server>,<width>,<height>,0`. gamescope removes the property after reading it. Which server a display is:
+  `GAMESCOPE_XWAYLAND_SERVER_ID` on its root window. Every game-end does this: hooks/game-end/00-a-screen-size-restore.sh.

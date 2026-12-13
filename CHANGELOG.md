@@ -6,6 +6,10 @@ from `main` and tags releases (e.g. `v0.2.0`).
 
 ## [Unreleased]
 
+### Fixed
+- **ES-DE no longer comes back zoomed in after a Steam game.** Steam changes the screen size for a game
+  and does not change it back; MAD now restores ES-DE's own size as soon as the game has ended.
+
 ### Changed
 - **Your Switch controller type is no longer reset every launch.** If you set a player to Handheld,
   GameCube or dual Joycons in Eden's or Citron's own controller dialog, MAD used to force it back to

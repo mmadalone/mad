@@ -16,6 +16,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import ssl
@@ -1066,6 +1067,10 @@ def _real_selfcheck(timeout=60):
 class UnitFile(unittest.TestCase):
     @unittest.skipUnless(shutil.which("systemd-analyze"), "systemd-analyze missing")
     def test_the_generated_unit_passes_systemd_analyze_verify(self):
+        v = subprocess.run(["systemd-analyze", "--version"], capture_output=True, text=True, timeout=30)
+        m = re.search(r"systemd (\d+)", v.stdout)
+        if not m or int(m.group(1)) < 254:      # RestartSteps and RestartMaxDelaySec came with systemd 254;
+            self.skipTest("systemd older than 254")   # the Deck has 261, GitHub's ubuntu-22.04 runner 249
         d = Path(tempfile.mkdtemp(prefix="mad-remote-test-verify-"))
         self.addCleanup(shutil.rmtree, d, True)
         unit = d / mr.UNIT_NAME

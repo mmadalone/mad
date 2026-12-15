@@ -21,6 +21,10 @@ Local socket methods, not on the LAN (there they answer `unknown_method`):
   pair_open     open the pairing window, answers {code, fp, port, expires_s}; only the local side may.
                 `failed` with the reason if the port cannot be opened
   pair_close    close the window early
+  refresh       look at the stored client now: an open LAN connection of a removed pairing gets bye
+                `unpaired`, and the port closes (`ctl unpair` uses this)
+  restart       the helper ends itself after the answer and systemd starts it again (`ctl ensure` uses
+                this). Answers `busy` while a pairing window is open and not yet used
 
 Logs carry an event word, an address and an error class, never received bytes, tokens, codes or the pairing
 line. At most LOG_PER_MINUTE lines per word and minute, so nobody on the Wi-Fi can flood the journal.
@@ -57,6 +61,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 from lib import mad_remote as mr  # noqa: E402
+from lib import mad_remote_logind  # noqa: E402
 
 VERSION = "1.0.0"
 LOGIN_DEADLINE_S = 3.0        # accept to the end of the login, TLS handshake included
@@ -74,7 +79,8 @@ IDLE_S = 30.0                 # between two looks at the stored client when noth
 LOG_PER_MINUTE = 20           # lines per event word and minute, counted apart for the paired client's address
 SETTLED_S = 60                # running this long counts as a good start (systemd's restart delay starts over)
 _HEX64_RE = re.compile(r"[0-9a-f]{64}")
-LOCAL_METHODS = ("status", "pair_open", "pair_close")
+LOCAL_METHODS = ("status", "pair_open", "pair_close", "refresh", "restart")
+RESTART_DELAY_S = 0.1         # after a `restart` was answered: lets the answer leave before the helper ends
 
 PRIVATE_NETS = tuple(ipaddress.ip_network(n) for n in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8"))
@@ -429,7 +435,8 @@ class Bridge:
 
     def __init__(self, *, state_dir=None, run_dir=None, bind="0.0.0.0", port=mr.PORT, clock=None,
                  actions=None, allowed_nets=PRIVATE_NETS, login_deadline_s=LOGIN_DEADLINE_S,
-                 silence_s=SILENCE_S, housekeeping_s=1.0, idle_s=IDLE_S, pre_tls_wait=None, local_uid=None):
+                 silence_s=SILENCE_S, housekeeping_s=1.0, idle_s=IDLE_S, pre_tls_wait=None, local_uid=None,
+                 logind=None):
         self.state_dir = Path(state_dir) if state_dir is not None else mr.config_dir()
         self.run_dir = Path(run_dir) if run_dir is not None else mr.run_dir()
         self.bind, self.cfg_port = bind, port
@@ -441,6 +448,10 @@ class Bridge:
         self.housekeeping_s, self.idle_s = housekeeping_s, idle_s
         self.pre_tls_wait = pre_tls_wait      # test seam: awaited after the pre-TLS checks, reads paused
         self.local_uid = os.getuid() if local_uid is None else local_uid
+        self.logind = logind        # the login manager (lib/mad_remote_logind.py), or None: mode "unknown"
+        self.quit = None            # set by serve(): what a `restart` calls to end the helper
+        self.started_at = None      # unix time of start(); `ctl ensure` compares it with the unit file's age
+        self.code_hash = None       # of the files the helper runs from, taken at start()
         self.lan: list[Conn] = []
         self.local: list[Conn] = []
         self.conns: set[Conn] = set()
@@ -586,6 +597,10 @@ class Bridge:
     def _window_open(self) -> bool:
         return self.win is not None and self.clock.now() < self.win.end
 
+    def pairing_busy(self) -> bool:
+        """A window is open and its code has not been used yet: somebody may be typing it in right now."""
+        return self._window_open() and not self.win.used
+
     def try_pair(self, code, token_sha256, c: Conn):
         """None if the pairing worked, else the error code to answer."""
         w = self.win
@@ -630,11 +645,25 @@ class Bridge:
             self.win = None
             self.sync_listener()
             return {}
+        if method == "refresh":
+            self.sync_listener()
+            return {}
+        if method == "restart":
+            if self.pairing_busy():
+                raise ActionError("busy", "a pairing window is open")
+            if self.quit is None:
+                raise ActionError("unsupported", "this helper cannot end itself")
+            asyncio.get_running_loop().call_later(RESTART_DELAY_S, self.quit)
+            return {}
         state, rec = self.read_record()
         rec = rec or {}
         w = self.win if self._window_open() else None
         return {"status": {
-            "bridge": {"version": VERSION},
+            "bridge": {"version": VERSION}, "pid": os.getpid(), "started_at": self.started_at,
+            "code_hash": self.code_hash,
+            "mode": "unknown" if self.logind is None else self.logind.mode(),
+            "can_suspend": None if self.logind is None else self.logind.can("Suspend"),
+            "can_poweroff": None if self.logind is None else self.logind.can("PowerOff"),
             "paired": state == "ok", "damaged": state == "damaged",
             "listening": self._lan is not None, "port": self.port, "listen_error": self.listen_error,
             "window": None if w is None else {
@@ -753,6 +782,8 @@ class Bridge:
         self.ctx = ctx
         self.fp = mr.fingerprint_pem(cert.read_text())
         self.good_addr = (self.read_record()[1] or {}).get("paired_from")
+        self.started_at = int(time.time())
+        self.code_hash = mr.code_hash(HERE)
         await self._start_unix()
         self.sync_listener()
         if self.housekeeping_s:
@@ -802,6 +833,7 @@ async def serve(bridge: Bridge) -> int:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
+    bridge.quit = stop.set
     sd_notify("READY=1")
     settled = loop.call_later(SETTLED_S, sd_notify, "RESTART_RESET=1")
     dog = None
@@ -809,7 +841,8 @@ async def serve(bridge: Bridge) -> int:
     if usec.isdigit() and int(usec) > 0 and os.environ.get("WATCHDOG_PID", str(os.getpid())) == str(os.getpid()):
         async def feed():
             while True:
-                sd_notify("WATCHDOG=1")
+                if bridge.logind is None or bridge.logind.alive():      # a stuck login manager thread: no food
+                    sd_notify("WATCHDOG=1")
                 # should the loop ever hang, this says where, shortly before systemd kills the helper
                 faulthandler.dump_traceback_later(int(usec) * 0.8 / 1e6, exit=False)
                 await asyncio.sleep(int(usec) / 2e6)
@@ -917,6 +950,20 @@ async def _selfcheck(tmp: Path) -> list[str]:
         check("local login", bool(r and r.get("ok")))
         r = await loc.call("pair_open")
         check("local pairing window", bool(r and r.get("ok") and mr.valid_code(r["result"]["code"])))
+        r = await loc.call("restart")
+        check("no restart in a pairing window", bool(r and r.get("error", {}).get("code") == "busy"))
+        r = await loc.call("pair_close")
+        r = await loc.call("restart")      # nothing set b.quit here: the answer, not an exit
+        check("restart outside a window", bool(r and r.get("error", {}).get("code") == "unsupported"))
+        r = await loc.call("refresh")
+        check("refresh", bool(r and r.get("ok")))
+        r = await loc.call("status")
+        check("status has the code hash and the mode", bool(
+            r and r["result"]["status"]["code_hash"] == mr.code_hash(HERE)
+            and r["result"]["status"]["mode"] == "unknown"))
+        check("mode names", [mad_remote_logind.mode_from(*a) for a in (
+            ("/s/_1", "gamescope"), ("/s/_1", "KDE"), ("/s/_1", "plasma"), ("/s/_1", "gnome"), ("/", "KDE"))]
+              == ["game", "desktop", "desktop", "none", "none"])
         loc.drop()
     finally:
         await b.stop()
@@ -942,6 +989,7 @@ def main(argv=None) -> int:
     if "--selfcheck" in argv:
         return selfcheck()
     opts = {"bind": "0.0.0.0", "port": mr.PORT}
+    use_logind = True
     try:
         while argv:
             a = argv.pop(0)
@@ -949,17 +997,26 @@ def main(argv=None) -> int:
                 opts["port"] = int(argv.pop(0))
             elif a == "--bind":
                 opts["bind"] = argv.pop(0)
+            elif a == "--no-logind":      # for tests: do not talk to the login manager, mode stays unknown
+                use_logind = False
             else:
                 raise ValueError
     except (ValueError, IndexError):
-        print("usage: mad-remote-bridge.py [--selfcheck] [--port N] [--bind ADDR]", file=sys.stderr)
+        print("usage: mad-remote-bridge.py [--selfcheck] [--port N] [--bind ADDR] [--no-logind]", file=sys.stderr)
         return 2
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s")
+    lg = None
     try:
-        return asyncio.run(serve(Bridge(**opts)))
+        if use_logind:
+            lg = mad_remote_logind.Logind()
+            lg.start()        # without python-gobject this is the one clear line, then exit 3
+        return asyncio.run(serve(Bridge(logind=lg, **opts)))
     except (OSError, ssl.SSLError, mr.MadRemoteError) as e:
         _log("cannot_start", cls=_why(e), level=logging.ERROR)
         return 3
+    finally:
+        if lg is not None:
+            lg.stop()
 
 
 if __name__ == "__main__":

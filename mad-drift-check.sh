@@ -176,6 +176,22 @@ the next update)."
     fi
 }
 
-_stub_check || true
-_emu_check  || true
+# ── MAD Remote: pick up new helper code ─────────────────────────────────────────────────────────
+# Does nothing at all unless the helper's unit file exists (a Deck without it pays one `[ -e ]`). If it
+# does, `mad-remote-ctl.py ensure` (new code's own selfcheck first, restart only if code or unit changed
+# and the helper is not busy pairing) runs as a transient user unit: its parent is systemd --user, not
+# ES-DE or Steam's reaper, so ES-DE never waits for it (same reason as hooks/game-end/20-cloud-push.sh).
+# A fixed unit name means a second ES-DE start while the first run is still going just skips it. If
+# systemd-run fails there is no fallback: the next ES-DE start tries again.
+_remote_ensure(){
+    [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/mad-remote-bridge.service" ] || return 0
+    [ -f "$L/mad-remote-ctl.py" ] || return 0
+    command -v systemd-run >/dev/null 2>&1 || return 0
+    systemd-run --user --collect --quiet --no-block --nice=19 --unit=mad-remote-ensure \
+        -p TimeoutRunSec=180 /usr/bin/python3 -B "$L/mad-remote-ctl.py" ensure >/dev/null 2>&1 || true
+}
+
+_stub_check   || true
+_emu_check    || true
+_remote_ensure || true
 exit 0

@@ -14,15 +14,16 @@ Where this file and the vectors disagree, the vectors are wrong or the spec is: 
 |---|---|
 | This spec, the vectors, `lib/mad_remote.py`, `tools/mad_remote_client.py` | Built (slice 2) |
 | Listener, pairing, login, ticks, limits (`mad-remote-bridge.py`) | Built (slice 3); no real actions, `caps` is empty |
-| `mad-remote-ctl.py`, the systemd unit file on disk, `doctor` | NOT built (slice 4); `unit_text()` only renders the text |
-| Sleep, goodbye, `leaving` (logind) | NOT built (slice 5) |
+| `mad-remote-ctl.py` (`enable`, `pair`, `unpair`, `disable`, `status`, `doctor`, `restart`, `ensure`), the unit file written by `enable`, the line in `mad-drift-check.sh` | Built (slice 4); the Deck's `install.sh` and `deck-post-update.sh` do not call it yet (slice 9) |
+| `lib/mad_remote_logind.py`: the login manager over Gio in one GLib thread, `mode`, `CanSuspend`, `CanPowerOff` | Built (slice 4) |
+| Sleep, goodbye, `leaving`, delay locks | NOT built (slice 5) |
 | Live `status` | NOT built (slice 6); section 9 is a plan, fields may still change |
 | Shut down | NOT built (slice 7) |
 | Screen switch | NOT built (slice 8) |
 | The Remote's driver | NOT built (step 1b, own plan) |
 
-Nothing listens on any port until the unit is installed (slice 4). Everything below the table is what the
-later slices must do and what the driver may rely on.
+Nothing listens on any port until `mad-remote-ctl.py enable` has installed the unit and a Remote is paired.
+Everything below the table is what the later slices must do and what the driver may rely on.
 
 ## 1. Threat model
 
@@ -58,8 +59,25 @@ NOT defended: any process running as the user `deck` on the Deck (it can read th
   socket 0600, the peer's uid is checked). There the login needs no token (the uid is the credential). No
   secret is ever accepted on a clear channel. Only there: `pair_open` (opens a window of 300 s, makes an older
   code worthless, answers `code`, `fp`, `port`, `expires_s`, or `failed` if the port cannot be opened),
-  `pair_close`, and `status` with the helper's own state. On the LAN a logged-in client gets `unknown_method`
-  for the first two.
+  `pair_close`, `refresh`, `restart`, and `status` with the helper's own state. On the LAN a logged-in client
+  gets `unknown_method` for all of them except `status`, which answers `unsupported` until slice 6.
+
+  Local methods (all answer `ok` with an object, or an error with a plain message):
+
+  | Method | What it does |
+  |---|---|
+  | `status` | `{"status": {...}}`: `bridge.version`, `pid`, `started_at` (unix s), `code_hash` (16 hex, see below), `mode`, `can_suspend`, `can_poweroff`, `paired`, `damaged`, `listening`, `port`, `listen_error`, `window` (`null` or `left_s`, `used`, `wrong_codes`), `paired_from`, `paired_at`, `deck_addr`, `cert_ok`, `last_login`, `clients`. Fields may be added. |
+  | `pair_open`, `pair_close` | As above. |
+  | `refresh` | Looks at the stored client now, without waiting for the timer. An open LAN connection whose pairing was removed or replaced gets `bye` `unpaired`, and the port closes if nothing is paired and no window is open. `ctl unpair` moves `keys.json` away and then calls this. |
+  | `restart` | Answers, then ends the helper about 0.1 s later, so that systemd starts it again (`Restart=always`). Answers `busy` while a pairing window is open and its code has not been used. Later slices add: while `leaving`, within 60 s of a wake. A helper that was not given a way to end itself answers `unsupported`. `ctl ensure` uses this. |
+
+  `mode` is `game`, `desktop`, `none` or `unknown` (section 9). `can_suspend` and `can_poweroff` are the
+  login manager's own answers to the helper (`yes`, `challenge`, `na`, `no`), or `null` if it did not answer. They
+  can differ from what a shell over SSH is told ("challenge"), so `ctl doctor` shows the helper's.
+  `code_hash` is the SHA-256 (first 16 hex characters) over the helper's own code files
+  (`mr.CODE_FILES`), taken when it started. `ctl status` and `ctl ensure` compare it with the same hash of the
+  files on disk: different means "code stale". `started_at` lets `ensure` notice a unit file written after the
+  helper started.
 
 ## 3. Pairing
 
@@ -83,8 +101,10 @@ MADR1:<ipv4>:<port>:<fp>:<code>:<check>
 Flow:
 
 1. On the Deck: `mad-remote-ctl.py pair`. It opens the listener for 300 s (`PAIR_WINDOW_S`) and prints the
-   line. It stays in the foreground and ends with "paired from <address>" or "expired". It refuses to print
-   into a pipe: a courtesy to keep the line out of logs, not a security claim.
+   line, with the address of the interface that carries the default route (other addresses are named, not
+   used). It stays in the foreground, pings the helper and looks at `status` every second, and ends with
+   "paired from <address>" (the window's `used` turned true) or "expired" (the window is gone). Ctrl-C closes the
+   window. It refuses to print into a pipe: a courtesy to keep the line out of logs, not a security claim.
 2. The user pastes the line into the Remote's setup field (the Remote's web configurator is plain HTTP on the
    LAN, so the line crosses the Wi-Fi once in clear). That is acceptable only because the line holds nothing
    lasting: the code works once and dies in at most 5 minutes.
@@ -100,8 +120,10 @@ Flow:
    `ctl status` shows the address that paired.
 5. Without a stored key the helper accepts only `pair`. If the window ends unused the listener closes, and a
    connection that still sends `pair` gets `pair_expired`.
-6. `ctl unpair` forgets the client and closes the port. Pairing again is the revocation step: after it, an
-   old Remote backup holding the old token is worthless.
+6. `ctl unpair` forgets the client and closes the port: it moves `keys.json` to `~/Downloads/_TMP` (with a
+   RECOVERY.txt) and tells the helper (`refresh`), which at once says `bye` `unpaired` to every open LAN
+   connection and closes the listener. Pairing again is the revocation step: after it, an old Remote backup
+   holding the old token is worthless.
 
 The stored hash is replaced only by a successful `pair`. A wrong code answers `bad_code` and closes. After the
 fifth wrong code from one address every further try from that address answers `pair_used`, as does any second use

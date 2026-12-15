@@ -918,7 +918,7 @@ class Service(unittest.IsolatedAsyncioTestCase):
         env.update(MAD_REMOTE_DIR=str(conf), MAD_REMOTE_RUN_DIR=str(tmp / "run"), NOTIFY_SOCKET=str(notify),
                    WATCHDOG_USEC="200000", MAD_DATA_ROOT=str(tmp / "data"))
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-B", str(BRIDGE), "--port", "0", "--bind", "127.0.0.1",
+            sys.executable, "-B", str(BRIDGE), "--port", "0", "--bind", "127.0.0.1", "--no-logind",
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, env=env)
         self.addCleanup(lambda: proc.returncode is None and proc.kill())
         port = None
@@ -998,7 +998,7 @@ class ServiceDefaults(unittest.TestCase):
             return 0
 
         with mock.patch.object(bridge, "serve", no_serve), mock.patch.object(bridge.logging, "basicConfig"):
-            self.assertEqual(bridge.main([]), 0)                   # opens nothing: `serve` is replaced
+            self.assertEqual(bridge.main(["--no-logind"]), 0)      # opens nothing: `serve` is replaced; no login manager in tests
         b = seen[0]
         self.assertEqual((b.bind, b.cfg_port, b.login_deadline_s, b.silence_s, b.allowed_nets, b.actions),
                          ("0.0.0.0", 17830, 3, 45, bridge.PRIVATE_NETS, {}))
@@ -1351,6 +1351,8 @@ class ForLater(Base):
         did, dumps = [], []
 
         class Fake:
+            logind = None
+
             async def start(self):
                 pass
 
@@ -1670,7 +1672,7 @@ class UnderSystemd(unittest.IsolatedAsyncioTestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("MAD_", "NOTIFY_", "WATCHDOG_"))}
         self.env.update(MAD_REMOTE_DIR=str(self.tmp / "config"), MAD_REMOTE_RUN_DIR=str(self.tmp / "run"),
                         MAD_DATA_ROOT=str(self.tmp / "data"))
-        self.args = [sys.executable, "-B", str(BRIDGE), "--port", "0", "--bind", "127.0.0.1"]
+        self.args = [sys.executable, "-B", str(BRIDGE), "--port", "0", "--bind", "127.0.0.1", "--no-logind"]
 
     async def test_the_watchdog_is_fed_all_the_time(self):
         shutil.copytree(_IDENTITY, self.tmp / "config")

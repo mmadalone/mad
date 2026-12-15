@@ -44,7 +44,7 @@ __all__ = [
     "PairingLine", "build_pairing_line", "parse_pairing_line",
     "decode_line", "encode_message", "request_id", "parse_request", "Request",
     "reply_ok", "reply_error", "event", "ERROR_CODES", "CLOSING_CODES", "BYE_REASONS", "ACTION_METHODS",
-    "unit_text",
+    "unit_text", "UNIT_NAME", "CODE_FILES", "unit_dir", "unit_path", "tmp_base", "code_hash",
 ]
 
 PROTO = 1
@@ -59,6 +59,11 @@ KEY_FILE = "tls.key"
 CERT_FILE = "tls.crt"
 PAIRED_FILE = "keys.json"   # holds the hash of the paired client's token; written by a later slice
 SOCKET_FILE = "ctl.sock"
+UNIT_NAME = "mad-remote-bridge.service"
+# What the helper runs from. `ctl status` and `ctl ensure` compare the hash the helper took at its start with
+# the same hash of the files now on disk: different means "the helper runs old code".
+CODE_FILES = ("mad-remote-bridge.py", "lib/__init__.py", "lib/mad_paths.py", "lib/mad_remote.py",
+              "lib/mad_remote_logind.py")
 LINE_PREFIX = "MADR1"
 
 # Methods that need a fresh tick, and the codes the protocol knows. See the spec, sections 6 and 7.
@@ -127,9 +132,7 @@ def config_dir() -> Path:
     elif _running_the_test_suite():
         raise MadRemoteError("test run without MAD_REMOTE_DIR")
     else:
-        xdg = os.environ.get("XDG_CONFIG_HOME", "")
-        base = Path(xdg) if xdg and os.path.isabs(xdg) else Path.home() / ".config"
-        p = base / "mad-remote"
+        p = _xdg_config_base() / "mad-remote"
     launchers = Path(__file__).resolve().parent.parent
     if _under(p, launchers) or _under(p, mad_paths.data_root()):
         raise MadRemoteError("key folder would be inside a folder that is backed up")
@@ -145,6 +148,50 @@ def run_dir() -> Path:
         raise MadRemoteError("test run without MAD_REMOTE_RUN_DIR")
     base = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()
     return Path(base) / "mad-remote"
+
+
+def _xdg_config_base() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    return Path(xdg) if xdg and os.path.isabs(xdg) else Path.home() / ".config"
+
+
+def unit_dir() -> Path:
+    """Where the systemd user unit file goes. $MAD_REMOTE_UNIT_DIR overrides it; the test runner must set it."""
+    env = os.environ.get("MAD_REMOTE_UNIT_DIR")
+    if env:
+        return Path(env).expanduser()
+    if _running_the_test_suite():
+        raise MadRemoteError("test run without MAD_REMOTE_UNIT_DIR")
+    return _xdg_config_base() / "systemd" / "user"
+
+
+def unit_path() -> Path:
+    return unit_dir() / UNIT_NAME
+
+
+def tmp_base() -> Path:
+    """Where `unpair` and `disable` move things to (rule 5: never delete). $MAD_REMOTE_TMP_DIR overrides it;
+    the test runner must set it."""
+    env = os.environ.get("MAD_REMOTE_TMP_DIR")
+    if env:
+        return Path(env).expanduser()
+    if _running_the_test_suite():
+        raise MadRemoteError("test run without MAD_REMOTE_TMP_DIR")
+    return Path.home() / "Downloads" / "_TMP"
+
+
+def code_hash(launchers_dir) -> str:
+    """A short hash (16 hex) of the files the helper runs from. A missing file counts as its own value."""
+    h = hashlib.sha256()
+    root = Path(launchers_dir)
+    for name in CODE_FILES:
+        h.update(name.encode("ascii") + b"\0")
+        try:
+            h.update((root / name).read_bytes())
+        except OSError:
+            h.update(b"-missing-")
+        h.update(b"\0")
+    return h.hexdigest()[:16]
 
 
 def key_path() -> Path:

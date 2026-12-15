@@ -58,4 +58,6 @@ if not os.environ.get("MAD_DATA_ROOT"):
 _TEST_REMOTE_ROOT = tempfile.mkdtemp(prefix="mad-remote-test-")
 os.environ["MAD_REMOTE_DIR"] = os.path.join(_TEST_REMOTE_ROOT, "config")
 os.environ["MAD_REMOTE_RUN_DIR"] = os.path.join(_TEST_REMOTE_ROOT, "run")
+os.environ["MAD_REMOTE_UNIT_DIR"] = os.path.join(_TEST_REMOTE_ROOT, "units")     # ~/.config/systemd/user
+os.environ["MAD_REMOTE_TMP_DIR"] = os.path.join(_TEST_REMOTE_ROOT, "tmp")        # ~/Downloads/_TMP
 atexit.register(shutil.rmtree, _TEST_REMOTE_ROOT, True)

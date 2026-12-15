@@ -1179,7 +1179,7 @@ class Revoked(Base):
             for act_first in (True, False):
                 with self.subTest(how, act_first=act_first):
                     ran = []
-                    await self.make(actions={"sleep": lambda c, r: ran.append(1) or {}})
+                    await self.make(actions={"sleep": lambda c, r: ran.append(1) or {}})  # noqa: B023  (used within this loop round only)
                     c, _r = await self.login()
                     tick = (await c.call("ping"))["tick"]
                     if how == "gone":
@@ -1698,10 +1698,10 @@ class UnderSystemd(unittest.IsolatedAsyncioTestCase):
 
             class Fake:
                 async def start(self):
-                    did.append("start")
+                    did.append("start")  # noqa: B023  (used within this loop round only)
 
                 async def stop(self):
-                    did.append("stop")
+                    did.append("stop")  # noqa: B023  (used within this loop round only)
 
             with mock.patch.object(bridge, "sd_notify", did.append), mock.patch.dict(os.environ):
                 os.environ.pop("WATCHDOG_USEC", None)

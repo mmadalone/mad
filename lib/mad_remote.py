@@ -177,6 +177,15 @@ def ensure_private_dir(path) -> Path:
     return p
 
 
+def _fsync_path(path) -> None:
+    """Put a file's content, or a folder's names, on the disk before going on."""
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def write_secret_file(path, data: bytes) -> None:
     """Write `data` to `path` so that no byte of it is ever readable by anyone else.
 
@@ -184,7 +193,7 @@ def write_secret_file(path, data: bytes) -> None:
     moved over `path` in one step. The folder is made 0700 first."""
     p = Path(path)
     ensure_private_dir(p.parent)
-    tmp = p.with_name("%s.new-%d" % (p.name, os.getpid()))
+    tmp = p.with_name("%s.new-%s" % (p.name, secrets.token_hex(6)))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "wb") as f:
@@ -198,6 +207,10 @@ def write_secret_file(path, data: bytes) -> None:
         except OSError:
             pass
         raise
+    try:
+        _fsync_path(p.parent)     # else a power cut in the next seconds could bring the old file back
+    except OSError:
+        pass                      # the new file is in place: that is not a failure
 
 
 def create_identity(directory=None) -> str:
@@ -226,8 +239,12 @@ def create_identity(directory=None) -> str:
         if r.returncode != 0:
             raise MadRemoteError("openssl failed")
         fp = fingerprint_pem(tc.read_text())
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(str(tc), str(tk))   # complete, and a pair
+        for t in (tk, tc):
+            _fsync_path(t)        # first the content, then the names: never an empty key after a power cut
         os.link(tk, key)
         os.link(tc, crt)
+        _fsync_path(d)
         return fp
     finally:
         shutil.rmtree(work, ignore_errors=True)   # our own scratch folder
@@ -517,6 +534,9 @@ def unit_text(launchers_dir) -> str:
         "ExecStart=/usr/bin/python3 " + script,
         "Restart=always",
         "RestartSec=3",
+        "RestartSteps=6",             # a start that can never work: 3 s at first, then up to a minute apart,
+        "RestartMaxDelaySec=60",      # or the failures would push everything else out of the 50 MB journal.
+                                      # The helper sends RESTART_RESET=1 after a minute, so it starts over at 3 s
         "TimeoutStartSec=30",
         "TimeoutStopSec=5",
         "WatchdogSec=60",

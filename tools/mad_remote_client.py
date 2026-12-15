@@ -15,6 +15,7 @@ import os
 import secrets
 import socket
 import ssl
+import struct
 import sys
 
 TICKED = ("sleep", "shutdown_prepare", "shutdown_confirm", "screen")
@@ -44,12 +45,20 @@ class Conn:
 
     def call(self, method, **params):
         self.n += 1
-        self.f.write(json.dumps({"id": self.n, "method": method, "params": params}).encode() + b"\n")
-        self.f.flush()
-        line = self.f.readline(16386)
-        if not line.endswith(b"\n"):
+        try:
+            self.f.write(json.dumps({"id": self.n, "method": method, "params": params}).encode() + b"\n")
+            self.f.flush()
+            while (line := self.f.readline(16386)).endswith(b"\n"):    # events may come first: match by id only
+                m = json.loads(line)
+                if m.get("id") == self.n:
+                    return m
+                if m.get("event") == "bye":
+                    sys.exit("goodbye: " + m["data"]["reason"])
             sys.exit("connection closed or line too long")
-        return json.loads(line)
+        except TimeoutError:        # no polite close: a reset takes back what is still queued
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            self.sock.close()
+            sys.exit("no answer")
 
 
 def save(path, state):
@@ -67,8 +76,11 @@ def pair(line, path):
     c = Conn(state["host"], state["port"], state["fp"])   # the pin is checked before anything is written
     save(path, state)
     r = c.call("pair", code=p[4], token_sha256=hashlib.sha256(state["token"].encode()).hexdigest())
-    print("paired" if r["ok"] else "failed: " + r["error"]["code"])
     c.sock.close()
+    if not r["ok"]:
+        os.unlink(path)       # made a moment ago, and its token was refused. Kept after a time-out: it may work
+        sys.exit("failed: " + r["error"]["code"])
+    print("paired")
 
 
 def call(path, method, args):
@@ -78,7 +90,6 @@ def call(path, method, args):
     r = c.call("login", proto=1, token=st["token"], client="reference/1")
     if r["ok"]:
         params = dict(x.split("=", 1) for x in args)
-        params = {k: json.loads(v) if v[:1] in '"[{0123456789' else v for k, v in params.items()}
         if method in TICKED:
             params["tick"] = c.call("ping")["tick"]   # a fresh tick, right before the action
         r = c.call(method, **params)

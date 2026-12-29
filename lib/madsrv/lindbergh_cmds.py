@@ -398,7 +398,8 @@ def _pads_get(params):
     conn_tags = [c["tag"] for c in conn]
     label_by_tag = {c["tag"]: c["label"] for c in conn}
     ordered, seen = [], set()
-    for t in list(priority) + conn_tags + sorted(mapped):  # priority, connected, then mapped-but-off
+    listed = lindbergh_pads.launch_order(list(priority), conn)     # as a launch would rank them now
+    for t in listed + conn_tags + sorted(mapped):  # priority, connected, then mapped-but-off
         if t not in seen:
             seen.add(t)
             ordered.append(t)
@@ -410,6 +411,9 @@ def _pads_get(params):
                if one_human else
                "Order controllers (top = Player 1); at launch the top connected ones become the players, "
                "each using its own buttons. Map a controller, then use Make Player 1 to reorder.")
+    if any(lindbergh_pads.vidpid(c.get("path", "")) == lindbergh_pads.DECK_VIRTUAL for c in conn):
+        caption += (" While docked, the Steam Deck's own buttons only play when no other mapped "
+                    "controller is connected.")
     return {"titleid": titleid, "players": 1 if one_human else lindbergh_pads.DEFAULT_PLAYERS,
             "pads": rows, "caption": caption}
 
@@ -461,25 +465,13 @@ def _control_kind(key: str) -> str:
     return "button"
 
 
-def _two_human(profile) -> bool:
-    """Whether JVS PLAYER_2 is a SECOND HUMAN (so the slot-agnostic, one-pad-per-player model fits),
-    versus a single human whose controls merely span both JVS slots. A 2-human game is a symmetric
-    versus layout (P1 and P2 hold the SAME digital control set, e.g. VF5) or has a Player-2 analog
-    channel (a second wheel, e.g. Hummer). Single-driver games (Initial D / Outrun / Race TV /
-    R-Tuned) stash the gear shifter / boost on PLAYER_2 of ONE driver -> 1-human, and those PLAYER_2
-    controls must NOT be blanked. No profile -> True (the generic symmetric assumption = today's behavior)."""
-    if not (profile and profile.get("rows")):
-        return True
-    p1, p2, p2_analog = set(), set(), False
-    for r in profile["rows"]:
-        k = r.get("key", "")
-        if k.startswith("PLAYER_1_"):
-            p1.add(k[len("PLAYER_1_"):])
-        elif k.startswith("PLAYER_2_"):
-            p2.add(k[len("PLAYER_2_"):])
-        elif k.startswith("ANALOGUE_") and (r.get("label") or "").strip().endswith(" Player 2"):
-            p2_analog = True
-    return p2_analog or (bool(p1) and p1 == p2)
+# Shared with the pre-launch check (lib/lindbergh_setup.py), so the two can never disagree.
+_two_human = lindbergh_pads.two_human
+
+
+# ES-DE's "Set up controls" opens the controllers page and a pad's button page in one go; both heal on
+# entry, in parallel, and two saves at once fail (one temp file name).
+_heal_lock = threading.Lock()
 
 
 def _heal_sidecar(gd, profile) -> None:
@@ -490,30 +482,11 @@ def _heal_sidecar(gd, profile) -> None:
       - a profile reclassification could leave a stale flag so the page and the game disagree;
       - existing digital binds (and the gear) would be orphaned when the keyspace switches.
     Saves only when something changed; no-op when there is no sidecar. Called on page entry."""
-    data = lindbergh_pads.load(gd)
-    if not data:
-        return
-    one = not _two_human(profile)
-    changed = data.get("single_player") != one
-    data["single_player"] = one
-    pfx = "PLAYER_1_"
-    for m in (data.get("pads") or {}).values():
-        if one:                               # -> single-human: slot-agnostic BUTTON_* -> PLAYER_1_*
-            for k in [k for k in m if k in lindbergh_pads.CONTROLS]:
-                m[f"{pfx}{k}"] = m.pop(k)
-                changed = True
-        else:                                 # -> 2-human: PLAYER_1_<ctrl> -> slot-agnostic <ctrl>
-            for k in [k for k in m if k.startswith(pfx) and k[len(pfx):] in lindbergh_pads.CONTROLS]:
-                m[k[len(pfx):]] = m.pop(k)
-                changed = True
-            # a slot-agnostic 2-human pad cannot own a P2 slot -> drop any orphan single-human gear keys
-            for k in [k for k in m
-                      if k.startswith("PLAYER_2_") and k[len("PLAYER_2_"):] in lindbergh_pads.CONTROLS]:
-                m.pop(k)
-                changed = True
-    if changed:
-        lindbergh_pads.save(gd, data)
-        staterev.bump("config")             # invariant hygiene: a config write bumps the page cache
+    with _heal_lock:
+        data = lindbergh_pads.load(gd)
+        if data and lindbergh_pads.heal(data, profile):
+            lindbergh_pads.save(gd, data)
+            staterev.bump("config")         # invariant hygiene: a config write bumps the page cache
 
 
 def _collapse_func(l1: str, l2: str) -> str:

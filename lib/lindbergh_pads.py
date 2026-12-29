@@ -46,6 +46,7 @@ CONTROLS: list[str] = (
 
 DEFAULT_PLAYERS = 2          # non-lightgun JVS games are 1-2 players
 RESTORE_SUFFIX = ".mad-restore"
+DECK_VIRTUAL = "28de:11ff"      # Steam's copy of the Deck's built-in pad, always connected
 
 
 # ── per-game ini location (replicates lindbergh_cmds._elf_of/_ini_of, kept self-
@@ -196,6 +197,27 @@ def analog_functions(profile) -> list:
         out.append({"fn": f"ANALOG_{i}", "label": label or f"Analog {i}",
                     "p1": ch, "p2": p2.get(label.strip().lower())})
     return out
+
+
+def two_human(profile) -> bool:
+    """Whether JVS PLAYER_2 is a SECOND HUMAN (so the slot-agnostic, one-pad-per-player model fits),
+    versus a single human whose controls merely span both JVS slots. A 2-human game is a symmetric
+    versus layout (P1 and P2 hold the SAME digital control set, e.g. VF5) or has a Player-2 analog
+    channel (a second wheel, e.g. Hummer). Single-driver games (Initial D / Outrun / Race TV /
+    R-Tuned) stash the gear shifter / boost on PLAYER_2 of ONE driver -> 1-human, and those PLAYER_2
+    controls must NOT be blanked. No profile -> True (the generic symmetric assumption = today's behavior)."""
+    if not (profile and profile.get("rows")):
+        return True
+    p1, p2, p2_analog = set(), set(), False
+    for r in profile["rows"]:
+        k = r.get("key", "")
+        if k.startswith("PLAYER_1_"):
+            p1.add(k[len("PLAYER_1_"):])
+        elif k.startswith("PLAYER_2_"):
+            p2.add(k[len("PLAYER_2_"):])
+        elif k.startswith("ANALOGUE_") and (r.get("label") or "").strip().endswith(" Player 2"):
+            p2_analog = True
+    return p2_analog or (bool(p1) and p1 == p2)
 
 
 def auto_axis(label: str):
@@ -484,6 +506,78 @@ def _priority_order(data: dict, pads: dict) -> list:
     return list(data.get("priority") or []) + [t for t in pads if t not in (data.get("priority") or [])]
 
 
+def vidpid(path: str) -> str:
+    """'vvvv:pppp' of an evdev node from sysfs ('' if unreadable), without opening the device."""
+    try:
+        ids = Path("/sys/class/input") / Path(path).name / "device" / "id"
+        return f"{(ids / 'vendor').read_text().strip()}:{(ids / 'product').read_text().strip()}".lower()
+    except OSError:
+        return ""
+
+
+def launch_order(order: list, tags: list) -> list:
+    """`order` as a launch uses it. Steam's virtual copy of the Deck's own pad stays connected while
+    docked, so listed first it would take the game from the controller in your hands (Harley). Docked,
+    it only plays when no other mapped pad is connected. `tags` = loader_tags()."""
+    deck = {t["tag"] for t in tags if vidpid(t.get("path", "")) == DECK_VIRTUAL}
+    if not deck or _handheld():
+        return list(order)
+    return [t for t in order if t not in deck] + [t for t in order if t in deck]
+
+
+def heal(data: dict, profile) -> bool:
+    """Bring a sidecar to the game's CURRENT shape, in place: the single_player flag, and one key form
+    for its digital binds (PLAYER_<n>_* for one human, slot-agnostic for two). True = it changed."""
+    one = not two_human(profile)
+    changed = data.get("single_player") != one
+    data["single_player"] = one
+    pfx = "PLAYER_1_"
+    for m in (data.get("pads") or {}).values():
+        if one:                               # -> single-human: slot-agnostic BUTTON_* -> PLAYER_1_*
+            for k in [k for k in m if k in CONTROLS]:
+                m[f"{pfx}{k}"] = m.pop(k)
+                changed = True
+        else:                                 # -> 2-human: PLAYER_1_<ctrl> -> slot-agnostic <ctrl>
+            for k in [k for k in m if k.startswith(pfx) and k[len(pfx):] in CONTROLS]:
+                m[k[len(pfx):]] = m.pop(k)
+                changed = True
+            # a slot-agnostic 2-human pad cannot own a P2 slot -> drop any orphan single-human gear keys
+            for k in [k for k in m if k.startswith("PLAYER_2_") and k[len("PLAYER_2_"):] in CONTROLS]:
+                m.pop(k)
+                changed = True
+    return changed
+
+
+def canonical_base(ini: Path, live: str) -> str:
+    """`live` with its RESTING [EVDEV]: if a .mad-restore exists it holds the canonical bindings (a
+    crash left the last launch's in the live file), so splice them in, keeping non-EVDEV edits."""
+    canon = cfgutil.read_text(ini.with_name(ini.name + RESTORE_SUFFIX))
+    return (_splice_evdev(live, canon) if canon is not None else None) or live
+
+
+def render_launch(data: dict, base: str, tags: list, nplayers: int = DEFAULT_PLAYERS) -> tuple:
+    """(ini text, {slot: tag}) a launch gets from sidecar `data` with `tags` connected. No slots = no
+    configured pad is connected and the text is None; None with slots = no [EVDEV] section."""
+    pads = data.get("pads") or {}
+    connected = {t["tag"] for t in tags}
+    order = launch_order(_priority_order(data, pads), tags)
+    if data.get("single_player"):
+        # one human spanning both JVS slots: the highest-priority CONNECTED mapped pad drives it all
+        chosen = next((t for t in order if t in connected and pads.get(t)), None)
+        if not chosen:
+            return None, {}
+        return render_ini_single(base, chosen, pads[chosen], data.get("analog")), {1: chosen}
+    slots = resolve(order, pads, connected, nplayers)
+    if not slots:
+        return None, {}
+    # Blank an unassigned slot only for a KNOWN 2-human game. A legacy sidecar (no single_player
+    # flag, not yet re-opened in MAD) is shape-unknown, so leave its unassigned PLAYER_2 at
+    # canonical — a single-driver game may keep its gear shifter there. New configs always carry
+    # the flag (set by _pad_bind), and opening the MAD pads page heals + re-keys old ones.
+    return render_ini(base, slots, pads, nplayers, data.get("analog"),
+                      blank_unassigned=(data.get("single_player") is False)), slots
+
+
 def materialize(gamedir: Path, nplayers: int = DEFAULT_PLAYERS) -> dict:
     """Launch-time: generate the game's lindbergh.ini [EVDEV] from the sidecar + connected pads
     (after backing the ini up). No-op (ini untouched) when there is no sidecar, no [EVDEV], or none
@@ -504,31 +598,9 @@ def materialize(gamedir: Path, nplayers: int = DEFAULT_PLAYERS) -> dict:
     if live is None:
         return {"applied": False, "reason": "no ini"}
     restore = ini.with_name(ini.name + RESTORE_SUFFIX)
-    # Base the [EVDEV] render on the canonical bindings: if a backup already exists it holds the
-    # canonical, so splice its [EVDEV] into the live text (preserving any non-EVDEV settings edits).
-    if restore.exists():
-        canon = cfgutil.read_text(restore)
-        base = (_splice_evdev(live, canon) if canon is not None else None) or live
-    else:
-        base = live
-    connected = {t["tag"] for t in loader_tags()}
-    if data.get("single_player"):
-        # one human spanning both JVS slots: the highest-priority CONNECTED mapped pad drives it all
-        chosen = next((t for t in _priority_order(data, pads) if t in connected and pads.get(t)), None)
-        if not chosen:
-            return {"applied": False, "reason": "no configured pad connected"}
-        new = render_ini_single(base, chosen, pads[chosen], data.get("analog"))
-        slots = {1: chosen}
-    else:
-        slots = resolve(data.get("priority") or [], pads, connected, nplayers)
-        if not slots:
-            return {"applied": False, "reason": "no configured pad connected"}
-        # Blank an unassigned slot only for a KNOWN 2-human game. A legacy sidecar (no single_player
-        # flag, not yet re-opened in MAD) is shape-unknown, so leave its unassigned PLAYER_2 at
-        # canonical — a single-driver game may keep its gear shifter there. New configs always carry
-        # the flag (set by _pad_bind), and opening the MAD pads page heals + re-keys old ones.
-        new = render_ini(base, slots, pads, nplayers, data.get("analog"),
-                         blank_unassigned=(data.get("single_player") is False))
+    new, slots = render_launch(data, canonical_base(ini, live), loader_tags(), nplayers)
+    if not slots:
+        return {"applied": False, "reason": "no configured pad connected"}
     if new is None:
         return {"applied": False, "reason": "no [EVDEV] section"}
     if not restore.exists():        # first materialize: the live ini IS the canonical -> back it up
@@ -733,14 +805,15 @@ def materialize_handheld_default(gamedir: Path, nplayers: int = DEFAULT_PLAYERS)
 
 
 # ── connected-pad listing (for the MAD pads page) ────────────────────────────────
-def connected_pads() -> list[dict]:
+def connected_pads(tags: list | None = None) -> list[dict]:
     """[{tag,name,label,path}] for the JOYPAD-class devices currently connected, each with
     its loader tag. Labels are the friendly pad_labels names (KNOWN_PADS; the identified
     X-Arcade splits into "X-Arcade P1"/"P2" by USB interface). Pads that still share a
     label (e.g. two DualSense) get a port/rank hint so they're distinguishable in the
     picker — but NO dedup: two pads = two player rows. Labels are cosmetic; the loader
     matches by tag only. Daemon-only (UI RPCs) — the materialize/restore CLI path never
-    calls this, so the heavier imports stay function-local."""
+    calls this, so the heavier imports stay function-local. `tags` = a loader_tags() scan the caller
+    already has (opening every input device again is the slow part)."""
     from lib.devices import enumerate_devices, joypads, port_of
     from lib.pad_labels import device_label
     from lib.policy import load_merged
@@ -759,7 +832,7 @@ def connected_pads() -> list[dict]:
     _deck_path = _deck[0].path if _deck else None
     if _deck_path is not None:
         jp[_deck_path] = _deck[0]
-    tags = loader_tags()
+    tags = loader_tags() if tags is None else tags
     # Friendly label per listed pad. Note the X-Arcade halves' P1/P2 follows the physical
     # side (bInterfaceNumber, same as Preview/RetroArch), NOT tag order — the base tag can
     # be the P2 half (event10 string-sorts before event6). Don't "fix" that reversal.

@@ -35,6 +35,25 @@ public:
     explicit GuiMadPanel(const std::string& openSectionKey = "");
     ~GuiMadPanel() override;
 
+    // Opened from the pre-launch dialog (MadLaunchSetup): lands on this game's controllers page,
+    // or straight on the button page when padTag names the one controller to set up. Those pages
+    // then offer "Play now", which closes the panel and runs `play`. Call before the first update.
+    struct LaunchTarget {
+        std::string titleId;
+        std::string gameName;
+        std::string padTag;
+        std::string padLabel;
+        std::function<void()> play;
+    };
+    void setLaunchTarget(const LaunchTarget& target) { mLaunchTarget = target; }
+    // Only for that game: its pages can also be reached for other games in the same session.
+    bool hasPlayNow(const std::string& titleId) const
+    {
+        return mLaunchTarget.play != nullptr && titleId == mLaunchTarget.titleId;
+    }
+    // Only a request: update() closes the panel, so a page may call this from its own button.
+    void playNow() { mPlayNow = true; }
+
     // The live MAD panel, so a Window-level MAD dialog (MadMsgBox / GuiMadFolderPicker) can render the
     // current MAD PAGE as its backdrop instead of ES-DE's blurred gamelist (ES-DE's Window renders only the
     // front + top GUI of the stack, skipping the mid-stack panel). Only one MAD panel is alive at a time.
@@ -142,6 +161,8 @@ private:
     int mCurrentSection;
     std::string mOpenSectionKey; // one-shot: land on this section's page on the first build (auto-offer)
     bool mAutoStartPostUpdate {false}; // one-shot: the Post-update page auto-starts (opened via offer)
+    LaunchTarget mLaunchTarget;
+    bool mPlayNow {false};
     std::vector<std::unique_ptr<MadPage>> mPageStack;
     // Per-section kept-alive root pages: switching back re-shows the stored page
     // instantly (no rebuild / re-request) while it isn't stale. Sized to

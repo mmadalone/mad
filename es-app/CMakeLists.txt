@@ -62,6 +62,7 @@ set(ES_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadFooter.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadFormPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadJson.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadLaunchSetup.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadMsgBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadPageUtil.h
@@ -193,6 +194,7 @@ set(ES_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadBackupTilePage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadFooter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadFormPage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadLaunchSetup.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadTheme.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/mad/MadWiiBridge.cpp

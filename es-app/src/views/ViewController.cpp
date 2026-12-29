@@ -35,6 +35,7 @@
 #include "guis/GuiMenu.h"
 #include "guis/GuiTextEditKeyboardPopup.h"
 #include "guis/GuiTextEditPopup.h"
+#include "guis/mad/MadLaunchSetup.h" // deck-patches
 #include "utils/FileSystemUtil.h"
 #include "utils/LocalizationUtil.h"
 #include "utils/TimeUtil.h"
@@ -1027,7 +1028,7 @@ void ViewController::onFileChanged(FileData* file, bool reloadGamelist)
         it->second->onFileChanged(file, reloadGamelist);
 }
 
-bool ViewController::triggerGameLaunch(FileData* game)
+bool ViewController::triggerGameLaunch(FileData* game, const bool skipSetupCheck)
 {
     // deck-patches: never ask Steam to start a game it is still running, e.g. after switching
     // back to ES-DE and pressing A on it. Steam only answers "Game already running", and the
@@ -1042,6 +1043,10 @@ bool ViewController::triggerGameLaunch(FileData* game)
                                 6000);
         return false;
     }
+
+    // deck-patches: a Lindbergh game that would ignore every connected controller asks first.
+    if (!skipSetupCheck && MadLaunchSetup::intercept(game))
+        return false;
 
     // A game-end still pending from a switch-back runs before the new game's game-start.
     firePendingGameEnd(false, "another game is starting");

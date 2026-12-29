@@ -98,8 +98,9 @@ public:
 
     void onFileChanged(FileData* file, bool reloadGamelist);
     // deck-patches: returns false, launching nothing, when the game is a Steam game that is still
-    // running (see the definition).
-    bool triggerGameLaunch(FileData* game);
+    // running (see the definition), or when a dialog about its controls opened instead, whose
+    // buttons launch it later (MadLaunchSetup; skipSetupCheck = do not ask).
+    bool triggerGameLaunch(FileData* game, const bool skipSetupCheck = false);
     const bool getGameLaunchTriggered() { return (mGameToLaunch != nullptr); }
 
     bool input(InputConfig* config, Input input) override;

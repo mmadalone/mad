@@ -101,6 +101,8 @@ void GuiMadPageLindberghPads::relayout()
             row.emplace_back("Make Player 1", [this, tag] { promote(tag); });
         addButtonRow(row, false);
     }
+    if (mPanel->hasPlayNow(mTitleId))
+        addButton("Play now", [this] { mPanel->playNow(); });
     endColumn();
 }
 

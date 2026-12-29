@@ -23,6 +23,8 @@
 #include "guis/mad/pages/GuiMadPageQuitCombo.h"
 #include "guis/mad/pages/GuiMadPageSplash.h"
 #include "guis/mad/pages/GuiMadPageXArcade.h"
+#include "guis/mad/pages/GuiMadPageLindberghPadMap.h"
+#include "guis/mad/pages/GuiMadPageLindberghPads.h"
 #include "guis/mad/pages/GuiMadPageStandalones.h"
 #include "guis/mad/pages/GuiMadPageStandaloneSections.h"
 #include "guis/mad/pages/GuiMadPageSidebar.h"
@@ -472,6 +474,7 @@ void GuiMadPanel::applySidebarVisibility(const std::vector<std::string>& visible
     // First build only: this is where the panel leaves Connecting (the busy spinner) and the
     // sidebar widget starts existing. A no-op on later (already-built) reconciliation passes.
     mPanelState = PanelState::Ready;
+    const bool firstBuild {!mSidebarBuilt};
     mSidebarBuilt = true;
 
     // Land on the requested section (auto-offer) if it survived filtering, else the first section.
@@ -488,6 +491,15 @@ void GuiMadPanel::applySidebarVisibility(const std::vector<std::string>& visible
     mSidebar->setActive(landing);
     requestSidebarIcons();
     switchSection(landing);
+
+    if (firstBuild && mLaunchTarget.play != nullptr) {
+        pushPage(new GuiMadPageLindberghPads(this, mLaunchTarget.gameName + " — Controllers",
+                                             mLaunchTarget.titleId));
+        if (!mLaunchTarget.padTag.empty())
+            pushPage(new GuiMadPageLindberghPadMap(this, mLaunchTarget.padLabel + " — Buttons",
+                                                   mLaunchTarget.titleId, mLaunchTarget.padTag,
+                                                   mLaunchTarget.padLabel));
+    }
 }
 
 void GuiMadPanel::rebuildSidebarWidget()
@@ -922,6 +934,13 @@ void GuiMadPanel::update(int deltaTime)
         currentPage()->update(deltaTime);
 
     GuiComponent::update(deltaTime);
+
+    if (mPlayNow) {
+        const std::function<void()> play {mLaunchTarget.play};
+        delete this; // the backend goes with it; nothing of the panel may be touched after this
+        if (play)
+            play();
+    }
 }
 
 void GuiMadPanel::refreshThemedBackground()

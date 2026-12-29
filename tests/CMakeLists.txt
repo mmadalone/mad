@@ -22,6 +22,7 @@ set(MAD_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/test_backup_row_map.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/test_backup_items.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/test_background_game_end.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/test_launch_setup.cpp
 )
 
 add_executable(mad-tests ${MAD_TEST_SOURCES})

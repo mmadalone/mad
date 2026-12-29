@@ -134,6 +134,12 @@ void GuiMadPageLindberghPadMap::relayout()
     addGroup("Analog (sticks / pedals / wheel)", "analog");
     addGroup("System", "system");
 
+    if (mPanel->hasPlayNow(mTitleId))
+        addButton("Play now", [this] {
+            if (!mBinding) // a capture still running would lose its button
+                mPanel->playNow();
+        });
+
     endColumn();
     mControlActions.resize(mControls.size(), std::string {});
 }

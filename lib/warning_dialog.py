@@ -33,7 +33,9 @@ Usage:
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
+from pathlib import Path
 
 try:
     import tkinter as tk
@@ -204,6 +206,31 @@ def show_warning(title: str, body: str) -> int:
     root.focus_force()
     root.mainloop()
     return state["code"]
+
+
+def prompt_blocking(title: str, body: str, log) -> int:
+    """Show the dialog in a SUBPROCESS (so the tkinter mainloop doesn't pollute the caller) and wait.
+    Returns 0=Proceed, 1=user Cancel. `log` takes one string.
+
+    10.3: a dialog that physically could NOT be shown (exit 3 = tk missing or
+    no display, or the subprocess failing to spawn or hanging) is treated as PROCEED, not
+    Cancel -- only a real Cancel click (exit 1) aborts the launch, so a broken
+    warning UI can never silently block a game. Callers keep their `!= 0` check."""
+    env = os.environ.copy()
+    env.setdefault("DISPLAY", ":0")
+    try:
+        rc = subprocess.run([sys.executable, "-m", "lib.warning_dialog", title, body],
+                            cwd=str(Path(__file__).resolve().parent.parent), env=env,
+                            # The dialog's own countdown only runs once its window is up.
+                            timeout=AUTO_PROCEED_SECONDS + 15).returncode
+    except Exception as e:
+        log(f"warning dialog failed: {e!r}; proceeding (could not warn)")
+        return PROCEED_EXIT
+    if rc == CANCEL_EXIT:
+        return CANCEL_EXIT             # genuine user Cancel -> abort the launch
+    if rc != PROCEED_EXIT:
+        log(f"warning dialog could not display (exit {rc}); proceeding")
+    return PROCEED_EXIT                # shown+Proceed, or 2/3 = could-not-show -> proceed
 
 
 def main(argv: list[str]) -> int:

@@ -45,6 +45,17 @@ def main() -> int:
         return 2
 
     from lib import switch_bind
+    # Steam Input wrapping the pads = the binder below finds none and the game may start with no
+    # controller. Say so while it can still be cancelled, and BEFORE bind() so a Cancel leaves no
+    # config to revert. The import is inside the guard: a warning must never cost a launch.
+    try:
+        from lib import steam_hidden_pads
+        go = steam_hidden_pads.ok_to_launch(emu, switch_bind._log)
+    except Exception as e:
+        switch_bind._log(f"{emu}: Steam Input check unavailable ({e!r}); launching as usual")
+        go = True
+    if not go:
+        return 1
     # Ryujinx ids are "{sdl_index}-{guid}" — the index must match RYUJINX's own SDL
     # enumeration (its bundled libSDL2 can surface a different joystick order), so
     # probe with the emulator's bundled lib. No-op for every other emulator.

@@ -1581,6 +1581,29 @@ void VideoFFmpegComponent::startVideoStream()
             }
         }
 
+        // deck-patches: FFmpeg gives up looking for stream parameters after a few seconds of
+        // content, so a video whose picture starts later than that is left without a pixel
+        // format. There is no name for that, and setupVideoFilters() would crash on the
+        // nullptr. Leave such a video alone and show the static image instead. Clearing
+        // mHasVideo is what makes the image render, and also what stops update() from opening
+        // the file again on every frame. It's set again by setVideo() for the next video.
+        if (av_get_pix_fmt_name(mVideoCodecContext->pix_fmt) == nullptr) {
+            LOG(LogWarning) << "VideoFFmpegComponent::startVideoStream(): "
+                               "Couldn't determine the pixel format, not playing video file \""
+                            << mVideoPath << "\"";
+            avcodec_free_context(&mVideoCodecContext);
+            av_buffer_unref(&mHwContext);
+            avformat_close_input(&mFormatContext);
+            mIsPlaying = false;
+            mHasVideo = false;
+            // Same as in handleLooping(), without a swap time only the end of the video would
+            // move the screensaver on to the next game.
+            if (mScreensaverMode &&
+                Settings::getInstance()->getInt("ScreensaverSwapVideoTimeout") == 0)
+                mWindow->screensaverTriggerNextGame();
+            return;
+        }
+
         // Audio stream setup, optional as some videos do not have any audio tracks.
         // Audio can also be disabled per video via the theme configuration.
 

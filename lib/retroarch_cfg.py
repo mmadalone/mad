@@ -13,6 +13,11 @@ settings. We must preserve all of that. Our block is wrapped in sentinel
 comments so it can be added, refreshed, or stripped without touching the
 surrounding lines.
 
+Our block goes FIRST in the file. RetroArch keeps the first occurrence of a key
+within one config file (libretro-common/file/config_file.c, v1.22.2), so a block
+placed below an override the user saved from RetroArch's own menu loses to that
+save's reservations and binds, and the pads end up on the wrong players.
+
 Writes are atomic (tmp + rename in the same directory) and idempotent
 (re-running with the same input produces an identical file).
 """
@@ -370,10 +375,10 @@ def write_override(system: str, rom_basename: str,
     for core_dir in core_dirs_for_system(system):
         target = core_dir / f"{rom_basename}.cfg"
         existing = target.read_text(encoding="utf-8") if target.exists() else ""
-        cleaned = _strip_block(existing).rstrip("\n")
+        cleaned = _strip_block(existing).strip("\n")
         block = f"{BEGIN}\n{block_body}{END}\n"
         if cleaned:
-            merged = f"{cleaned}\n\n{block}"
+            merged = f"{block}\n{cleaned}\n"   # block first: RA keeps the FIRST duplicate key
         else:
             merged = block
         _atomic_write(target, merged)
@@ -395,7 +400,7 @@ def clear_override(system: str, rom_basename: str) -> list[Path]:
         existing = target.read_text(encoding="utf-8")
         if BEGIN not in existing:
             continue  # nothing to do
-        cleaned = _strip_block(existing).rstrip("\n")
+        cleaned = _strip_block(existing).strip("\n")
         # Drop file if nothing meaningful left (only whitespace or comments)
         meaningful = any(
             line.strip() and not line.strip().startswith("#")
